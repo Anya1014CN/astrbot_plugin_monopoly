@@ -102,6 +102,7 @@ class Game:
     settings: Settings
     players: dict[str, Player]
     order: list[str]
+    host_id: str = ""
     phase: str = "lobby"
     round_no: int = 0
     turn_index: int = 0
@@ -186,8 +187,12 @@ class GameManager:
             "\n加入者："]
         for index, user_id in enumerate(game.order, 1):
             parts.extend((f"\n{index}. ", game.players[user_id]))
-        parts.append("\n人数已满，正在抽签开局。" if len(game.players) == game.settings.player_count
-                     else "\n满员后自动抽签开局；发送 /大富翁 加入。")
+        if len(game.players) == game.settings.player_count:
+            parts.append("\n人数已满，正在抽签开局。")
+        elif len(game.players) >= 2:
+            parts.append("\n满员后自动开局；房主也可发送 /大富翁 开始。")
+        else:
+            parts.append("\n发送 /大富翁 加入；至少 2 人后房主可手动开始。")
         return player_message(*parts)
 
     async def _image(self, game: Game, data: bytes) -> bool:
@@ -280,7 +285,7 @@ class GameManager:
                 name = await io.member_name(user_id)
             except Exception:
                 name = f"QQ {user_id}"
-            game = Game(group_id, io, settings, {user_id: Player(user_id, name)}, [user_id])
+            game = Game(group_id, io, settings, {user_id: Player(user_id, name)}, [user_id], host_id=user_id)
             self.games[group_id] = game
             self._touch(game)
             await self._say(game, self._lobby_message(game, "大富翁房间已创建，等待报名。"))
@@ -317,9 +322,26 @@ class GameManager:
             if not game.order:
                 self._close(game)
                 return "所有玩家已退出，报名结束。"
+            if game.host_id == user_id:
+                game.host_id = game.order[0]
             self._touch(game)
             await self._say(game, player_message(player, " 已退出。\n") +
                             self._lobby_message(game, "当前报名。"))
+            return ""
+
+    async def start(self, group_id: str, user_id: str) -> str:
+        async with self.lock:
+            game = self.games.get(group_id)
+            if not game:
+                return "本群没有等待开局的大富翁房间，请先发送 /大富翁 创建。"
+            if game.phase != "lobby":
+                return "本群大富翁已经开局。"
+            if user_id != game.host_id:
+                return "只有房主可以手动开始游戏。"
+            if len(game.players) < 2:
+                return "至少需要 2 名玩家才能开始游戏。"
+            self._touch(game)
+            await self._start(game)
             return ""
 
     async def end(self, group_id: str) -> str:
@@ -343,7 +365,8 @@ class GameManager:
                 message = self._lobby_message(game, "大富翁仍在报名。")
                 if await self._say(game, message):
                     return ""
-                return f"报名中：{len(game.players)}/{game.settings.player_count} 人，满员后自动开局。"
+                return (f"报名中：{len(game.players)}/{game.settings.player_count} 人；"
+                        "至少 2 人后房主可发送 /大富翁 开始。")
             ranking = sorted(game.active(), key=game.net_worth, reverse=True)
             parts: list[str | Player] = [
                 f"第 {game.round_no}/{game.settings.max_rounds} 轮，阶段：{game.phase}。\n当前：",
@@ -365,7 +388,8 @@ class GameManager:
     async def _start(self, game: Game) -> None:
         self.rng.shuffle(game.order)
         game.round_no = 1
-        parts: list[str | Player] = ["报名已满，抽签顺序："]
+        parts: list[str | Player] = ["房主已开始游戏，抽签顺序：" if len(game.order) < game.settings.player_count
+                                      else "报名已满，抽签顺序："]
         for index, user_id in enumerate(game.order, 1):
             parts.extend((f"\n{index}. ", game.players[user_id]))
         parts.append(f"\n每人初始 ¥1500，最多 {game.settings.max_rounds} 轮。")
@@ -386,7 +410,7 @@ class GameManager:
                 return "本群没有进行中的大富翁游戏，请先发送 /大富翁 创建。"
             if game.phase == "lobby":
                 return (f"本群仍在报名（{len(game.players)}/{game.settings.player_count}），"
-                        "满员后自动开局，届时再掷骰。")
+                        "满员后自动开局；至少 2 人时房主可发送 /大富翁 开始，届时再掷骰。")
             if user_id not in game.players or game.players[user_id].bankrupt:
                 return "你不是本局仍在场的玩家。"
             if command == "出价":

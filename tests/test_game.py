@@ -197,6 +197,35 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
         await self.manager.status("400")
         self.assertEqual(sum(part["type"] == "at" for part in self.io.messages[-1]), 4)
 
+    async def test_manual_start_requires_host_and_two_players(self):
+        settings = Settings(player_count=4)
+        await self.manager.create("410", "1", self.io, settings)
+        self.assertIn("至少需要 2 名", await self.manager.start("410", "1"))
+        await self.manager.join("410", "2")
+        self.assertIn("只有房主", await self.manager.start("410", "2"))
+        game = self.manager.games["410"]
+        self.assertEqual(game.phase, "lobby")
+        self.assertEqual(await self.manager.start("410", "1"), "")
+        self.assertEqual(game.phase, "roll")
+        self.assertEqual(len(game.order), 2)
+        self.assertIn("已经开局", await self.manager.start("410", "1"))
+        self.assertIn("房主已开始游戏", str(self.io.messages[-2]))
+
+    async def test_host_transfer_and_concurrent_manual_start(self):
+        settings = Settings(player_count=4)
+        await self.manager.create("420", "1", self.io, settings)
+        await self.manager.join("420", "2")
+        await self.manager.join("420", "3")
+        await self.manager.leave("420", "1")
+        game = self.manager.games["420"]
+        self.assertEqual(game.host_id, "2")
+        self.assertIn("只有房主", await self.manager.start("420", "3"))
+        results = await asyncio.gather(
+            self.manager.start("420", "2"), self.manager.start("420", "2")
+        )
+        self.assertEqual(results.count(""), 1)
+        self.assertEqual(game.phase, "roll")
+
     async def test_failed_turn_mention_does_not_remove_started_game(self):
         class Bot:
             async def send_group_msg(self, **kwargs):

@@ -31,7 +31,7 @@ class MonopolyPlugin(star.Star):
     @staticmethod
     def _help() -> str:
         return (
-            "大富翁：/大富翁 创建、加入、退出、状态、地图、帮助、结束、重置。满员自动抽签开局。\n"
+            "大富翁：/大富翁 创建、加入、退出、开始、状态、地图、帮助、结束、重置。满员自动开局；至少 2 人后房主可手动开始。\n"
             "回合：/大富翁 掷骰；落在空地时 /大富翁 购买 或 放弃；竞拍时 /大富翁 出价 <金额> 或 弃拍。\n"
             "管理：/大富翁 建房|卖房|抵押|赎回 <地块编号>；/大富翁 交易 @玩家 <给出地块或-> <给出现金> "
             "<索取地块或-> <索取现金>；对方 /大富翁 接受 或 拒绝；/大富翁 结束回合。\n"
@@ -40,6 +40,7 @@ class MonopolyPlugin(star.Star):
 
     @filter.command("大富翁")
     async def monopoly(self, event: AstrMessageEvent):
+        event.stop_event()
         try:
             result = await self._dispatch(event)
             if event.get_group_id() and await self.manager.take_send_failure(str(event.get_group_id())):
@@ -75,6 +76,8 @@ class MonopolyPlugin(star.Star):
             return await self.manager.join(group_id, user_id)
         if command == "退出":
             return await self.manager.leave(group_id, user_id)
+        if command == "开始":
+            return await self.manager.start(group_id, user_id)
         if command == "状态":
             return await self.manager.status(group_id)
         if command == "地图":
