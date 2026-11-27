@@ -167,14 +167,59 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("201", self.manager.games)
         self.assertTrue(any("无人有效操作" in str(message) for message in self.io.messages))
 
-    async def test_group_message_failure_clears_game(self):
+    async def test_group_message_failure_preserves_game(self):
         class BrokenIO(FakeIO):
             async def group(self, message):
                 raise RuntimeError("send failed")
 
-        with self.assertRaises(RuntimeError):
-            await self.manager.create("300", "1", BrokenIO(), self.settings)
-        self.assertNotIn("300", self.manager.games)
+        await self.manager.create("300", "1", BrokenIO(), self.settings)
+        self.assertIn("300", self.manager.games)
+        self.assertEqual(self.manager.games["300"].phase, "lobby")
+        self.assertTrue(await self.manager.take_send_failure("300"))
+        self.assertFalse(await self.manager.take_send_failure("300"))
+
+    async def test_lobby_list_is_one_mention_per_line_and_waits_for_full_room(self):
+        settings = Settings(player_count=3)
+        await self.manager.create("400", "1", self.io, settings)
+        await self.manager.join("400", "2")
+        game = self.manager.games["400"]
+        self.assertEqual(game.phase, "lobby")
+        self.assertIn("仍在报名（2/3）", await self.manager.action("400", "1", "掷骰", []))
+        lobby = self.io.messages[-1]
+        self.assertEqual([part["data"]["qq"] for part in lobby if part["type"] == "at"], ["1", "2"])
+        text = "".join(part["data"]["text"] for part in lobby if part["type"] == "text")
+        self.assertIn("\n1. ", text)
+        self.assertIn("\n2. ", text)
+        await self.manager.join("400", "3")
+        self.assertEqual(game.phase, "roll")
+        prompt = self.io.messages[-1]
+        self.assertEqual(prompt[0], {"type": "at", "data": {"qq": game.current_id}})
+        await self.manager.status("400")
+        self.assertEqual(sum(part["type"] == "at" for part in self.io.messages[-1]), 4)
+
+    async def test_failed_turn_mention_does_not_remove_started_game(self):
+        class Bot:
+            async def send_group_msg(self, **kwargs):
+                message = kwargs["message"]
+                if isinstance(message, list) and any(
+                    part["type"] == "text" and "轮到你" in part["data"]["text"]
+                    for part in message
+                ):
+                    return {"status": "failed", "retcode": 100}
+                if isinstance(message, str) and "[CQ:at" in message and "轮到你" in message:
+                    return {"status": "failed", "retcode": 100}
+                return {"status": "ok", "retcode": 0}
+
+            async def call_action(self, action, **kwargs):
+                return {"data": {"card": f"玩家{kwargs['user_id']}"}}
+
+        io = OneBotIO(Bot(), "99", "500")
+        await self.manager.create("500", "1", io, self.settings)
+        await self.manager.join("500", "2")
+        self.assertEqual(self.manager.games["500"].phase, "roll")
+        self.assertTrue(await self.manager.take_send_failure("500"))
+        self.assertEqual(await self.manager.action("500", "1", "掷骰", []), "")
+        self.assertEqual(self.manager.games["500"].phase, "buy")
 
     async def test_concurrent_duplicate_roll_and_image_failure(self):
         bad_io = FakeIO(fail_images=True)
@@ -189,6 +234,23 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
 
 
 class BoundaryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_onebot_cq_fallback_keeps_real_mentions(self):
+        class Bot:
+            def __init__(self):
+                self.sent = []
+
+            async def send_group_msg(self, **kwargs):
+                self.sent.append(kwargs["message"])
+                return {"status": "failed" if isinstance(kwargs["message"], list) else "ok", "retcode": 0}
+
+        bot = Bot()
+        io = OneBotIO(bot, "99", "100")
+        await io.group([
+            {"type": "text", "data": {"text": "请 [确认] & "}},
+            {"type": "at", "data": {"qq": "123"}},
+        ])
+        self.assertEqual(bot.sent[1], "请 &#91;确认&#93; &amp; [CQ:at,qq=123]")
+
     async def test_onebot_segments_and_image(self):
         class Bot:
             def __init__(self):

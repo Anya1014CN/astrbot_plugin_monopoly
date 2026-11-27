@@ -42,9 +42,12 @@ class MonopolyPlugin(star.Star):
     async def monopoly(self, event: AstrMessageEvent):
         try:
             result = await self._dispatch(event)
+            if event.get_group_id() and await self.manager.take_send_failure(str(event.get_group_id())):
+                notice = "群消息发送失败，但本群对局仍保留。可用 /大富翁 状态 查看进度。"
+                result = f"{result}\n{notice}" if result else notice
         except Exception:
             LOG.exception("Monopoly command failed")
-            result = "大富翁操作失败；如群消息发送中断，本局已清理。"
+            result = "大富翁操作失败；本群对局状态已保留，请用 /大富翁 状态 查看。"
         if result:
             yield event.plain_result(result)
 

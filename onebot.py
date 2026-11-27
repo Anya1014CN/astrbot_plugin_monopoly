@@ -39,6 +39,20 @@ def mentioned_user(message: list[Any], bot_id: str | None = None) -> str | None:
     return mentions[0] if len(mentions) == 1 else None
 
 
+def _cq_message(message: list[dict[str, Any]]) -> str | None:
+    parts: list[str] = []
+    for segment in message:
+        kind = segment.get("type")
+        data = segment.get("data", {})
+        if kind == "text":
+            parts.append(str(data.get("text", "")).replace("&", "&amp;").replace("[", "&#91;").replace("]", "&#93;"))
+        elif kind == "at" and str(data.get("qq", "")).isdecimal():
+            parts.append(f"[CQ:at,qq={data['qq']}]")
+        else:
+            return None
+    return "".join(parts)
+
+
 class OneBotIO:
     def __init__(self, bot: Any, self_id: str, group_id: str) -> None:
         self.bot = bot
@@ -56,9 +70,18 @@ class OneBotIO:
         return result
 
     async def group(self, message: str | list[dict[str, Any]]) -> None:
-        self._check(await self.bot.send_group_msg(
+        result = await self.bot.send_group_msg(
             group_id=int(self.group_id), message=message, **self.routing
-        ))
+        )
+        try:
+            self._check(result)
+        except RuntimeError:
+            fallback = _cq_message(message) if isinstance(message, list) else None
+            if fallback is None:
+                raise
+            self._check(await self.bot.send_group_msg(
+                group_id=int(self.group_id), message=fallback, **self.routing
+            ))
 
     async def image(self, data: bytes) -> None:
         payload = base64.b64encode(data).decode("ascii")
