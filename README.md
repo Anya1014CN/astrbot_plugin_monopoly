@@ -44,7 +44,7 @@
 
 ## 图片和授权
 
-地图和详细玩家状态分成两张图片，优先在同一条群消息中发送；平台拒绝双图消息时会分别重试。玩家移动、购买、建造、竞拍、交易、抵押、保释和超时推进等有效状态变化后都会刷新两张图；无效指令不会重复发图。地图显示加粗的外圈编号箭头与玩家所在格，状态图显示当前阶段、竞拍/交易信息，以及每名玩家的现金、净资产、位置、监狱/破产状态和全部地产的房屋、酒店、抵押状态。所有图片由 Pillow 在发送时绘制。停车、监狱、前往监狱、公用事业等特殊格有独立图标和底色。`assets/` 内的 Twemoji 小图标仅作点缀，来源为 [Twemoji](https://github.com/twitter/twemoji/tree/master/assets/72x72)，依据 [CC BY 4.0](assets/TWEMOJI-LICENSE.txt) 使用；图标经过缩放组合。Kenney 下载站在制作时拒绝直连，因此未使用其素材。中文字体为 [Noto Sans SC](https://fonts.google.com/noto/specimen/Noto+Sans+SC)，依据 [SIL OFL 1.1](assets/OFL.txt) 随包分发。图片发送失败时保留文字流程。
+地图和详细玩家状态分成两张图片，优先在同一条群消息中发送；平台拒绝双图消息时会分别重试。报名和开局提示只发文字；自动掷骰结算后发一次双图，图片先于该次结算文字和下一步提示。买地、建房、租金、抵押、竞拍成交、交易完成等改变位置或资产的操作也更新双图。出价、交易提案、回合切换等未改变局面的操作只发文字；`/大富翁 地图` 可随时主动查看。地图显示加粗的外圈编号箭头与玩家所在格，状态图显示当前阶段、竞拍/交易信息，以及每名玩家的现金、净资产、位置、监狱/破产状态和全部地产的房屋、酒店、抵押状态。所有图片由 Pillow 在发送时绘制。停车、监狱、前往监狱、公用事业等特殊格有独立图标和底色。`assets/` 内的 Twemoji 小图标仅作点缀，来源为 [Twemoji](https://github.com/twitter/twemoji/tree/master/assets/72x72)，依据 [CC BY 4.0](assets/TWEMOJI-LICENSE.txt) 使用；图标经过缩放组合。Kenney 下载站在制作时拒绝直连，因此未使用其素材。中文字体为 [Noto Sans SC](https://fonts.google.com/noto/specimen/Noto+Sans+SC)，依据 [SIL OFL 1.1](assets/OFL.txt) 随包分发。图片发送失败时保留文字流程。
 
 ## 测试
 

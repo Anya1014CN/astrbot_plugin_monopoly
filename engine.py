@@ -118,6 +118,7 @@ class Game:
     })
     last_activity: float = field(default_factory=time.monotonic)
     send_failed: bool = False
+    queued_messages: list[str | list[dict[str, Any]]] | None = None
     phase_token: int = 0
     phase_task: asyncio.Task[None] | None = None
     idle_task: asyncio.Task[None] | None = None
@@ -159,22 +160,20 @@ class GameManager:
             del self.games[game.group_id]
 
     @staticmethod
-    def _board_state(game: Game) -> tuple[Any, ...]:
+    def _material_state(game: Game) -> tuple[Any, ...]:
         players = tuple((user_id, player.cash, player.position, player.jailed,
                          player.jail_attempts, player.bankrupt)
                         for user_id, player in game.players.items())
         deeds = tuple((index, deed.owner, deed.buildings, deed.mortgaged)
                       for index, deed in game.deeds.items())
-        return (game.phase, game.round_no, game.turn_index, game.pending_tile,
-                players, deeds, tuple(sorted(game.bids.items())),
-                tuple(sorted(game.withdrawn)), game.trade)
+        return players, deeds
 
     async def shutdown(self) -> None:
         async with self.lock:
             for game in list(self.games.values()):
                 self._close(game)
 
-    async def _say(self, game: Game, message: str | list[dict[str, Any]]) -> bool:
+    async def _send_now(self, game: Game, message: str | list[dict[str, Any]]) -> bool:
         try:
             await game.io.group(message)
             return True
@@ -182,6 +181,18 @@ class GameManager:
             game.send_failed = True
             LOG.exception("Monopoly group message failed; preserved game %s", game.group_id)
             return False
+
+    async def _say(self, game: Game, message: str | list[dict[str, Any]]) -> bool:
+        if game.queued_messages is not None:
+            game.queued_messages.append(message)
+            return True
+        return await self._send_now(game, message)
+
+    async def _flush_messages(self, game: Game) -> None:
+        messages = game.queued_messages or []
+        game.queued_messages = None
+        for message in messages:
+            await self._send_now(game, message)
 
     async def take_send_failure(self, group_id: str) -> bool:
         async with self.lock:
@@ -260,8 +271,6 @@ class GameManager:
             async with self.lock:
                 if (self.games.get(game.group_id) is game and
                         self.clock() - game.last_activity >= game.settings.inactivity_minutes * 60):
-                    game.phase = "finished"
-                    await self._state_images(game)
                     self._close(game)
                     try:
                         await game.io.group("本群大富翁因长时间无人有效操作，已自动结束。")
@@ -276,10 +285,16 @@ class GameManager:
             async with self.lock:
                 if (self.games.get(game.group_id) is game and game.phase == phase
                         and game.phase_token == token):
-                    before = self._board_state(game)
-                    await self._on_timeout(game)
-                    if self.games.get(game.group_id) is game and self._board_state(game) != before:
-                        await self._state_images(game)
+                    before = self._material_state(game)
+                    game.queued_messages = []
+                    try:
+                        await self._on_timeout(game)
+                    finally:
+                        if (game.phase == "finished" or
+                                (self.games.get(game.group_id) is game and
+                                 (phase == "roll" or self._material_state(game) != before))):
+                            await self._state_images(game)
+                        await self._flush_messages(game)
         except asyncio.CancelledError:
             pass
         except Exception:
@@ -316,7 +331,6 @@ class GameManager:
             self.games[group_id] = game
             self._touch(game)
             await self._say(game, self._lobby_message(game, "大富翁房间已创建，等待报名。"))
-            await self._state_images(game)
             return ""
 
     async def join(self, group_id: str, user_id: str) -> str:
@@ -336,8 +350,6 @@ class GameManager:
             await self._say(game, self._lobby_message(game, "加入成功。"))
             if len(game.players) == game.settings.player_count:
                 await self._start(game)
-            else:
-                await self._state_images(game)
             return ""
 
     async def leave(self, group_id: str, user_id: str) -> str:
@@ -357,7 +369,6 @@ class GameManager:
             self._touch(game)
             await self._say(game, player_message(player, " 已退出。\n") +
                             self._lobby_message(game, "当前报名。"))
-            await self._state_images(game)
             return ""
 
     async def start(self, group_id: str, user_id: str) -> str:
@@ -380,8 +391,6 @@ class GameManager:
             game = self.games.get(group_id)
             if not game:
                 return "本群没有进行中的大富翁游戏。"
-            game.phase = "finished"
-            await self._state_images(game)
             self._close(game)
             try:
                 await game.io.group("本群大富翁已结束，可重新创建。")
@@ -428,7 +437,6 @@ class GameManager:
         parts.append("\n每人初始 ¥1500，无轮数上限。")
         await self._say(game, player_message(*parts))
         await self._prompt_roll(game)
-        await self._state_images(game)
 
     async def _prompt_roll(self, game: Game) -> None:
         self._phase(game, "roll", game.settings.roll_delay_seconds)
@@ -445,12 +453,15 @@ class GameManager:
             if game.phase == "lobby":
                 return (f"本群仍在报名（{len(game.players)}/{game.settings.player_count}），"
                         "满员后自动开局；至少 2 人时房主可发送 /大富翁 开始，届时再掷骰。")
-            before = self._board_state(game)
+            before = self._material_state(game)
+            game.queued_messages = []
             try:
                 return await self._action_locked(game, user_id, command, args, target)
             finally:
-                if self.games.get(group_id) is game and self._board_state(game) != before:
+                if (game.phase == "finished" or
+                        (self.games.get(group_id) is game and self._material_state(game) != before)):
                     await self._state_images(game)
+                await self._flush_messages(game)
 
     async def _action_locked(self, game: Game, user_id: str, command: str,
                              args: list[str], target: str | None) -> str:
@@ -917,7 +928,8 @@ class GameManager:
 
     async def _finish(self, game: Game) -> None:
         game.phase = "finished"
-        await self._state_images(game)
+        if game.queued_messages is None:
+            await self._state_images(game)
         ranking = sorted(game.active(), key=game.net_worth, reverse=True)
         top_score = game.net_worth(ranking[0])
         label = "并列获胜者" if sum(game.net_worth(p) == top_score for p in ranking) > 1 else "获胜者"
@@ -930,7 +942,4 @@ class GameManager:
         for index, player_id in enumerate(ranking, 1):
             parts.extend((f"\n{index}. ", game.players[player_id], f" ¥{game.net_worth(player_id)}"))
         self._close(game)
-        try:
-            await game.io.group(player_message(*parts))
-        except Exception:
-            LOG.exception("Could not announce final ranking")
+        await self._say(game, player_message(*parts))
