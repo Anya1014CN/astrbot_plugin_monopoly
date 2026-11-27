@@ -1,0 +1,1 @@
+"""AstrBot Monopoly plugin."""

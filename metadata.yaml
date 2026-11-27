@@ -1,0 +1,7 @@
+name: astrbot_plugin_monopoly
+display_name: 群聊大富翁
+author: Anya
+version: 0.1.0
+desc: 基于 OneBot v11 的群聊大富翁游戏
+support_platforms:
+  - aiocqhttp
