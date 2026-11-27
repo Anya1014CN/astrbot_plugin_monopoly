@@ -84,8 +84,12 @@ class OneBotIO:
             ))
 
     async def image(self, data: bytes) -> None:
-        payload = base64.b64encode(data).decode("ascii")
-        await self.group([{"type": "image", "data": {"file": "base64://" + payload}}])
+        await self.send_images(data)
+
+    async def send_images(self, *data: bytes) -> None:
+        segments = [{"type": "image", "data": {"file": "base64://" + base64.b64encode(item).decode("ascii")}}
+                    for item in data]
+        await self.group(segments)
 
     async def member_name(self, user_id: str) -> str:
         result = self._check(await self.bot.call_action(
@@ -104,6 +108,10 @@ class OneBotIO:
     @staticmethod
     def render_board(game: Any) -> bytes:
         return render.render_board(game)
+
+    @staticmethod
+    def render_status(game: Any) -> bytes:
+        return render.render_status(game)
 
     @staticmethod
     def render_event(title: str, description: str) -> bytes:

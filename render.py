@@ -96,30 +96,32 @@ def _fit(draw: ImageDraw.ImageDraw, text: str, max_width: int, size: int) -> Ima
 
 
 def _arrow(draw: ImageDraw.ImageDraw, side: str, center: float, edge: int,
-           number: int, color: str, dense: bool) -> None:
-    half = 9 if dense else 15
-    reach = 28 if dense else 36
-    gap = 5
+           number: int, color: str, dense: bool, current: bool) -> None:
+    half = 10 if dense else 16
+    reach = 40 if dense else 50
+    gap = 3
     if side == "top":
-        points = [(center - half, edge - reach), (center + half, edge - reach), (center, edge - gap)]
-        label = (center, edge - reach + (0 if dense else 2))
+        points = [(center - half, edge - reach), (center + half, edge - reach),
+                  (center + half, edge - 18), (center, edge - gap), (center - half, edge - 18)]
+        label = (center, edge - reach + 15)
     elif side == "bottom":
-        points = [(center - half, edge + reach), (center + half, edge + reach), (center, edge + gap)]
-        label = (center, edge + (9 if dense else 12))
+        points = [(center - half, edge + reach), (center + half, edge + reach),
+                  (center + half, edge + 18), (center, edge + gap), (center - half, edge + 18)]
+        label = (center, edge + reach - 15)
     elif side == "left":
-        points = [(edge - reach, center - half), (edge - reach, center + half), (edge - gap, center)]
-        label = (edge - reach + (8 if dense else 13), center - (8 if dense else 10))
+        points = [(edge - reach, center - half), (edge - reach, center + half),
+                  (edge - 18, center + half), (edge - gap, center), (edge - 18, center - half)]
+        label = (edge - reach + 15, center)
     else:
-        points = [(edge + reach, center - half), (edge + reach, center + half), (edge + gap, center)]
-        label = (edge + (10 if dense else 12), center - (8 if dense else 10))
+        points = [(edge + reach, center - half), (edge + reach, center + half),
+                  (edge + 18, center + half), (edge + gap, center), (edge + 18, center - half)]
+        label = (edge + reach - 15, center)
+    if current:
+        draw.line(points + [points[0]], fill="#ffd34d", width=9, joint="curve")
     draw.polygon(points, fill=color)
-    draw.line(points + [points[0]], fill=INK, width=2)
-    if side in {"top", "bottom"}:
-        draw.text(label, str(number), font=_font(12 if dense else 16), fill="white", anchor="mt",
-                  stroke_width=1, stroke_fill=color)
-    else:
-        draw.text(label, str(number), font=_font(12 if dense else 16), fill="white",
-                  stroke_width=1, stroke_fill=color)
+    draw.line(points + [points[0]], fill=INK, width=3)
+    draw.text(label, str(number), font=_font(15 if dense else 20), fill="white", anchor="mm",
+              stroke_width=1, stroke_fill=INK)
 
 
 def _player_arrows(draw: ImageDraw.ImageDraw, game: Game, tile: Tile,
@@ -130,17 +132,68 @@ def _player_arrows(draw: ImageDraw.ImageDraw, game: Game, tile: Tile,
     col, row = _coords(tile.index)
     side = "top" if row == 0 else "bottom" if row == 8 else "left" if col == 0 else "right"
     dense = len(players) > 4
-    spacing = 18 if dense else 25 if len(players) == 4 else 30
+    spacing = 17 if dense else 25 if len(players) == 4 else 32
     center = (x if side in {"top", "bottom"} else y) + cell / 2
     start = center - (len(players) - 1) * spacing / 2
     edge = y if side == "top" else y + cell if side == "bottom" else x if side == "left" else x + cell
     for n, player_id in enumerate(players):
         _arrow(draw, side, start + n * spacing, edge, numbers[player_id],
-               TOKENS[(numbers[player_id] - 1) % len(TOKENS)], dense)
+               TOKENS[(numbers[player_id] - 1) % len(TOKENS)], dense,
+               game.phase not in {"lobby", "finished"} and player_id == game.current_id)
+
+
+def _phase_status(game: Game) -> tuple[str, str]:
+    if game.phase == "finished":
+        return "对局结束", "最终资产、地产和玩家位置已结算"
+    if game.phase == "lobby":
+        return "等待报名", f"已加入 {len(game.order)} / {game.settings.player_count} 人"
+    current = game.players[game.current_id].name
+    if game.phase == "roll":
+        return "即将自动掷骰", (f"当前玩家：{current} · "
+                          f"{game.settings.roll_delay_seconds} 秒后掷骰 · "
+                          f"位于 {BOARD[game.players[game.current_id].position].name}")
+    if game.phase == "buy" and game.pending_tile is not None:
+        tile = BOARD[game.pending_tile]
+        return "等待购地", f"{current} 可购买 {tile.index:02d} {tile.name} · ¥{tile.price}"
+    if game.phase == "auction" and game.pending_tile is not None:
+        tile = BOARD[game.pending_tile]
+        high = max(game.bids.values(), default=0)
+        bidder = next((game.players[p].name for p, bid in game.bids.items() if bid == high), "暂无")
+        return "地产竞拍", f"{tile.index:02d} {tile.name} · 最高出价 ¥{high}（{bidder}）"
+    if game.phase == "trade" and game.trade:
+        trade = game.trade
+        return "交易待确认", (f"{game.players[trade.from_id].name} 给出 "
+                           f"{BOARD[trade.give_tile].name if trade.give_tile is not None else '无地产'} + ¥{trade.give_cash}；"
+                           f"向 {game.players[trade.to_id].name} 索取 "
+                           f"{BOARD[trade.take_tile].name if trade.take_tile is not None else '无地产'} + ¥{trade.take_cash}")
+    return "资产管理", f"当前玩家：{current} · 可建房、卖房、抵押、赎回或结束回合"
+
+
+def _asset_badges(draw: ImageDraw.ImageDraw, game: Game,
+                  user_id: str, x: int, y: int, right: int) -> None:
+    owned = [(index, deed) for index, deed in game.deeds.items() if deed.owner == user_id]
+    if not owned:
+        draw.text((x, y), "暂无地产", font=_font(18), fill=MUTED)
+        return
+    for index, deed in owned:
+        tile = BOARD[index]
+        suffix = " · 酒店" if deed.buildings == 5 else f" · 房{deed.buildings}" if deed.buildings else ""
+        suffix += " · 抵押" if deed.mortgaged else ""
+        label = f"{index:02d} {tile.name}{suffix}"
+        font = _font(16)
+        width = draw.textbbox((0, 0), label, font=font)[2] + 23
+        if x + width > right:
+            x, y = 374, y + 26
+        fill = "#ffe4df" if deed.mortgaged else "#eef3f5"
+        draw.rounded_rectangle((x, y, x + width, y + 23), radius=3,
+                               fill=fill, outline="#bccbd1", width=1)
+        draw.rectangle((x + 2, y + 2, x + 7, y + 21), fill=COLORS.get(tile.color, "#506874"))
+        draw.text((x + 13, y + 1), label, font=font, fill=INK)
+        x += width + 7
 
 
 def render_board(game: Game) -> bytes:
-    image = Image.new("RGBA", (1240, 1250), PAPER)
+    image = Image.new("RGBA", (1240, 1190), PAPER)
     draw = ImageDraw.Draw(image)
     x0, y0, step, cell = 116, 112, 112, 108
     player_colors = {player_id: TOKENS[i % len(TOKENS)] for i, player_id in enumerate(game.order)}
@@ -180,7 +233,18 @@ def render_board(game: Game) -> bytes:
             if caption:
                 draw.text((x + 7, y + 84), caption,
                           font=_fit(draw, caption, cell - 14, 14), fill=INK)
-        _player_arrows(draw, game, tile, x, y, cell, player_numbers)
+        present = [p for p in game.order if not game.players[p].bankrupt and game.players[p].position == tile.index]
+        if present:
+            marker = player_colors[present[0]] if len(present) == 1 else INK
+            draw.ellipse((x + 75, y + 45, x + 103, y + 73), fill=marker, outline="white", width=2)
+            draw.text((x + 89, y + 58), str(player_numbers[present[0]]) if len(present) == 1
+                      else str(len(present)), font=_font(16), fill="white", anchor="mm")
+            if game.phase != "lobby" and game.current_id in present:
+                draw.rounded_rectangle((x + 3, y + 3, x + cell - 3, y + cell - 3),
+                                       radius=5, outline="#e0a521", width=4)
+    for tile in BOARD:
+        col, row = _coords(tile.index)
+        _player_arrows(draw, game, tile, x0 + col * step, y0 + row * step, cell, player_numbers)
 
     left, top = x0 + step, y0 + step
     right, bottom = x0 + step * 8 - 4, y0 + step * 8 - 4
@@ -189,27 +253,62 @@ def render_board(game: Game) -> bytes:
     draw.rectangle((left, top + 176, right, top + 188), fill=INK)
     draw.text((left + 36, top + 30), "大富翁", font=_font(58), fill="white")
     _paste_icon(image, "dice", right - 120, top + 38, 70)
-    draw.text((left + 38, top + 119), f"第 {game.round_no or 0} / {game.settings.max_rounds} 轮",
+    draw.text((left + 38, top + 119), f"第 {game.round_no or 0} 轮",
               font=_font(25), fill="#e6f0f2")
     draw.text((left + 38, top + 206), "玩家资产", font=_font(25), fill=INK)
     draw.line((left + 38, top + 248, right - 38, top + 248), fill="#c2d1d6", width=2)
     for n, player_id in enumerate(game.order):
         player = game.players[player_id]
         y = top + 265 + n * 77
-        if player_id == game.current_id and game.phase != "lobby":
+        if player_id == game.current_id and game.phase not in {"lobby", "finished"}:
             draw.rounded_rectangle((left + 22, y - 7, right - 22, y + 68), radius=5, fill="#e4f3dd")
         draw.ellipse((left + 38, y + 6, left + 71, y + 39), fill=player_colors[player_id])
         draw.text((left + 49, y + 6), str(player_numbers[player_id]), font=_font(19), fill="white")
         name = player.name[:12]
         draw.text((left + 82, y), name, font=_fit(draw, name, 225, 23), fill=INK)
-        state = "已破产" if player.bankrupt else ("监狱" if player.jailed else f"{player.position} 号格")
-        draw.text((left + 82, y + 30), state, font=_font(16), fill=MUTED)
+        state = "已破产" if player.bankrupt else ("监狱" if player.jailed else f"{player.position:02d} {BOARD[player.position].name}")
+        draw.text((left + 82, y + 30), state, font=_fit(draw, state, 225, 18), fill=INK)
         draw.text((right - 255, y), f"现金 ¥{player.cash}", font=_font(19), fill=INK)
         draw.text((right - 255, y + 30), f"净资产 ¥{game.net_worth(player_id)}", font=_font(16), fill=MUTED)
         if n < len(game.order) - 1:
             draw.line((left + 82, y + 67, right - 38, y + 67), fill="#d3dee1", width=1)
-    draw.text((68, 1204), "大富翁 · 群聊棋盘", font=_font(21), fill=INK)
-    draw.text((924, 1204), "32 格 · 实时结算", font=_font(17), fill=MUTED)
+    return _png(image)
+
+
+def render_status(game: Game) -> bytes:
+    asset_top = 190
+    asset_row = 148
+    image = Image.new("RGBA", (1240, asset_top + asset_row * len(game.order) + 52), PAPER)
+    draw = ImageDraw.Draw(image)
+    player_colors = {player_id: TOKENS[i % len(TOKENS)] for i, player_id in enumerate(game.order)}
+    player_numbers = {player_id: i + 1 for i, player_id in enumerate(game.order)}
+    phase, detail = _phase_status(game)
+    draw.rounded_rectangle((64, 32, 1176, 122), radius=8, fill=INK)
+    draw.text((86, 48), phase, font=_font(27), fill="#ffd34d")
+    draw.text((86, 86), detail, font=_fit(draw, detail, 1054, 19), fill="white")
+    draw.text((68, 146), "玩家地产与状态", font=_font(27), fill=INK)
+    draw.text((955, 154), "编号对应地图外圈标记", font=_font(16), fill=MUTED)
+    for n, user_id in enumerate(game.order):
+        player = game.players[user_id]
+        y = asset_top + n * asset_row
+        draw.rounded_rectangle((64, y, 1176, y + asset_row - 8), radius=6,
+                               fill="#ffffff" if n % 2 == 0 else "#e8eff1")
+        draw.rectangle((64, y, 73, y + asset_row - 8), fill=player_colors[user_id])
+        draw.ellipse((88, y + 20, 126, y + 58), fill=player_colors[user_id])
+        draw.text((107, y + 39), str(player_numbers[user_id]), font=_font(21),
+                  fill="white", anchor="mm")
+        draw.text((140, y + 18), player.name[:12], font=_fit(draw, player.name[:12], 205, 21), fill=INK)
+        status = ("已破产" if player.bankrupt else
+                  "对局结束" if game.phase == "finished" else
+                  f"监狱中 {player.jail_attempts}/3" if player.jailed else
+                  "当前行动" if user_id == game.current_id and game.phase not in {"lobby", "finished"} else "等待中")
+        draw.text((90, y + 69), f"{status} · {player.position:02d} {BOARD[player.position].name}",
+                  font=_fit(draw, f"{status} · {player.position:02d} {BOARD[player.position].name}", 260, 17), fill=MUTED)
+        draw.text((90, y + 103), f"现金 ¥{player.cash}   净资产 ¥{game.net_worth(user_id)}",
+                  font=_fit(draw, f"现金 ¥{player.cash}   净资产 ¥{game.net_worth(user_id)}", 264, 17), fill=INK)
+        owned_count = sum(deed.owner == user_id for deed in game.deeds.values())
+        draw.text((374, y + 10), f"地产 {owned_count} 处", font=_font(17), fill=MUTED)
+        _asset_badges(draw, game, user_id, 374, y + 37, 1150)
     return _png(image)
 
 

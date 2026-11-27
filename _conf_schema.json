@@ -1,7 +1,6 @@
 {
   "player_count": {"description": "满员自动开局人数（2–6）", "type": "int", "default": 4},
-  "max_rounds": {"description": "最多轮数（每位玩家行动一次为一轮）", "type": "int", "default": 15},
-  "roll_minutes": {"description": "掷骰等待分钟数，超时跳过回合", "type": "int", "default": 3},
+  "roll_delay_seconds": {"description": "轮到玩家后自动掷骰等待秒数", "type": "int", "default": 2},
   "choice_seconds": {"description": "购买、交易和管理操作等待秒数", "type": "int", "default": 60},
   "auction_seconds": {"description": "竞拍等待秒数", "type": "int", "default": 30},
   "inactivity_minutes": {"description": "无人有效操作自动结束分钟数", "type": "int", "default": 60},
