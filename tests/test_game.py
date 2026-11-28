@@ -442,13 +442,13 @@ class BoundaryTests(unittest.IsolatedAsyncioTestCase):
         game.deeds[1].owner = "1"
         title, choices = wizard_choices(game, "1", data)
         self.assertIn("没有可建房", title)
-        self.assertEqual([choice.label for choice in choices], ["返回经营"])
+        self.assertEqual(choices, [])
 
         for index in color_group("coral"):
             game.deeds[index].owner = "1"
         game.deeds[5].owner = "1"  # Railroad is owned, but cannot have houses.
         title, choices = wizard_choices(game, "1", data)
-        self.assertIn("仅显示当前可建造", title)
+        self.assertIn("只显示当前可建造", title)
         self.assertEqual({int(choice.data["args"][0]) for choice in choices if choice.data.get("cmd") == "建房"},
                          set(color_group("coral")))
 
@@ -461,20 +461,20 @@ class BoundaryTests(unittest.IsolatedAsyncioTestCase):
         game.deeds[3].mortgaged = True
         title, choices = wizard_choices(game, "1", data)
         self.assertIn("没有可建房", title)
-        self.assertEqual([choice.label for choice in choices], ["返回经营"])
+        self.assertEqual(choices, [])
 
         game.deeds[3].mortgaged = False
         game.players["1"].cash = 0
         title, choices = wizard_choices(game, "1", data)
         self.assertIn("现金", title)
-        self.assertEqual([choice.label for choice in choices], ["返回经营"])
+        self.assertEqual(choices, [])
 
         game.players["1"].cash = 1500
         for index in color_group("coral"):
             game.deeds[index].buildings = 5
         title, choices = wizard_choices(game, "1", data)
         self.assertIn("没有可建房", title)
-        self.assertEqual([choice.label for choice in choices], ["返回经营"])
+        self.assertEqual(choices, [])
 
     async def test_every_text_line_is_addressed_without_replacing_player_mentions(self):
         parts = addressed_message([

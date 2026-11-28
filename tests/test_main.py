@@ -246,6 +246,37 @@ class OfficialEvent(Event):
 
 
 class EntryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_qq_official_build_without_eligible_deed_replies_without_menu(self):
+        with patch.dict(sys.modules, _astrbot_stubs()):
+            for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):
+                sys.modules.pop(name, None)
+            module = importlib.import_module("astrbot_plugin_monopoly.main")
+            context = OfficialContext()
+            plugin = module.MonopolyPlugin(context, {"player_count": 2})
+            try:
+                for text, sender in (("/大富翁 创建", "open-1"), ("/大富翁 加入", "open-2")):
+                    [item async for item in plugin.monopoly(OfficialEvent(text, sender))]
+                game = plugin.manager.games["group-openid"]
+                plugin.manager._phase(game, "manage", 60)
+                await game.io.group("经营操作", menu="manage")
+                build = next(button for row in context.sent[-1][1].chain
+                             if hasattr(row, "buttons") for button in row.buttons
+                             if button.label == "建房")
+                sent_before = len(context.sent)
+                token_before = game.phase_token
+                actor = OfficialEvent("", game.current_id, types.SimpleNamespace(
+                    action_id=build.id, data=build.action.data))
+                replies = [item async for item in plugin.monopoly_button(actor)]
+                self.assertEqual(len(replies), 1)
+                self.assertIn("当前没有可建房的地产", replies[0])
+                self.assertEqual(replies[0].chain[0].qq, game.current_id)
+                self.assertEqual(len(context.sent), sent_before)
+                self.assertEqual(game.phase_token, token_before)
+            finally:
+                await plugin.terminate()
+                for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):
+                    sys.modules.pop(name, None)
+
     async def test_qq_official_nickname_from_raw_message_survives_create_button(self):
         with patch.dict(sys.modules, _astrbot_stubs()):
             for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):

@@ -282,6 +282,8 @@ class MonopolyPlugin(star.Star):
                     title, choices = wizard_choices(game, user_id, data)
                 except ValueError as exc:
                     return str(exc)
+                if not choices:
+                    return title
                 self.manager._touch(game)
                 self.manager._phase(game, "manage", game.settings.choice_seconds)
                 await game.io.send_options(title, choices)

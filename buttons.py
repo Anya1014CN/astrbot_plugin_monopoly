@@ -127,9 +127,10 @@ def wizard_choices(game: Game, user_id: str, data: dict[str, Any]) -> tuple[str,
             indices = [i for i, deed in owned if deed.mortgaged]
         choices = [_command(_deed_label(i), command, str(i)) for i in indices]
         if command == "建房":
-            title = ("选择要建房的地产。这里仅显示当前可建造的地块，点击后会扣除建造费用。"
-                     if choices else
-                     "当前没有可建房的地产。请检查同色组、抵押、均衡建造、酒店上限和现金。")
+            if not choices:
+                return ("当前没有可建房的地产。需要拥有未抵押的同色整组、均衡建造、"
+                        "未到酒店上限，并有足够现金。"), []
+            title = "选择要建房的地产。这里只显示当前可建造的地块，点击后会扣除建造费用。"
         else:
             title = f"选择要{command}的地产；不符合规则时机器人会说明原因。"
         return title, _page(choices, data, Choice("返回经营", {"op": "nav", "step": "root"}))
