@@ -201,6 +201,54 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(game.deeds[1].owner, "2")
         self.assertEqual(game.deeds[9].owner, "1")
 
+    async def test_trade_examples_match_the_words_players_see(self):
+        cases = [
+            (["买", "01", "100"], (None, 100, 1, 0)),
+            (["买", "01", "出价", "100"], (None, 100, 1, 0)),
+            (["卖", "01", "100"], (1, 0, None, 100)),
+            (["换", "01", "09"], (1, 0, 9, 0)),
+            (["换", "01", "09", "补", "100"], (1, 100, 9, 0)),
+            (["换", "01", "09", "收", "100"], (1, 0, 9, 100)),
+            (["索取地块", "01"], (None, 0, 1, 0)),
+            (["1", "20", "9", "10"], (1, 20, 9, 10)),
+        ]
+        for words, expected in cases:
+            with self.subTest(words=words):
+                self.assertEqual(self.manager._trade_terms(words), expected)
+
+    async def test_reported_trade_attempts_get_actionable_feedback(self):
+        game = await self.start()
+        game.phase = "manage"
+        game.deeds[1].owner = "2"
+        for words in (["<索取地块或->", "01"], ["索取地块或-", "01"],
+                      ["<索取地块>", "01"]):
+            reply = await self.manager.action("100", "1", "交易", words, "2")
+            self.assertIn("/大富翁 交易 @对方 买 01 100", reply)
+            self.assertEqual(game.phase, "manage")
+        reply = await self.manager.action("100", "1", "交易", ["索取地块", "01"], "2")
+        self.assertEqual(reply, "")
+        self.assertEqual(game.phase, "trade")
+        self.assertEqual(game.trade.take_tile, 1)
+        self.assertEqual(game.deeds[1].owner, "2")
+        self.assertEqual(await self.manager.action("100", "2", "接受", []), "")
+        self.assertEqual(game.deeds[1].owner, "1")
+
+    async def test_buy_trade_uses_real_ownership_and_clear_terms(self):
+        game = await self.start()
+        game.phase = "manage"
+        game.deeds[1].owner = "2"
+        reply = await self.manager.action("100", "1", "交易", ["买", "09", "100"], "2")
+        self.assertIn("不属于被 @ 的玩家", reply)
+        self.assertEqual(await self.manager.action("100", "1", "交易", ["买", "01", "100"], "2"), "")
+        proposal = self.io.messages[-1]
+        text = "".join(part["data"]["text"] for part in proposal if part["type"] == "text")
+        self.assertIn("你获得：¥100", text)
+        self.assertIn("你交出：晨光路", text)
+        await self.manager.action("100", "2", "接受", [])
+        self.assertEqual(game.deeds[1].owner, "1")
+        self.assertEqual(game.players["1"].cash, 1400)
+        self.assertEqual(game.players["2"].cash, 1600)
+
     async def test_jail_three_failed_rolls_then_bail(self):
         game = await self.start()
         game.players["1"].jailed = True
@@ -393,6 +441,8 @@ class BoundaryTests(unittest.IsolatedAsyncioTestCase):
         ]
         self.assertEqual(command_parts(segments, ""), ["交易", "1", "20", "9", "10"])
         self.assertEqual(mentioned_user(segments, "99"), "2")
+        segments[-1]["data"]["text"] = " 索取地块 01"
+        self.assertEqual(command_parts(segments, ""), ["交易", "索取地块", "01"])
         bot = Bot()
         io = OneBotIO(bot, "99", "100")
         self.assertEqual(await io.member_name("2"), "群名片")

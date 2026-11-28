@@ -73,6 +73,21 @@ class Event:
 
 
 class EntryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_trade_help_has_copyable_examples(self):
+        with patch.dict(sys.modules, _astrbot_stubs()):
+            sys.modules.pop("astrbot_plugin_monopoly.main", None)
+            module = importlib.import_module("astrbot_plugin_monopoly.main")
+            plugin = module.MonopolyPlugin(None, {})
+            try:
+                event = Event("/大富翁 帮助 交易")
+                reply = [item async for item in plugin.monopoly(event)]
+                self.assertTrue(event.stopped)
+                self.assertIn("/大富翁 交易 @对方 买 01 100", reply[0])
+                self.assertNotIn("<索取地块或->", reply[0])
+            finally:
+                await plugin.terminate()
+                sys.modules.pop("astrbot_plugin_monopoly.main", None)
+
     async def test_command_stops_propagation_with_or_without_reply(self):
         with patch.dict(sys.modules, _astrbot_stubs()):
             sys.modules.pop("astrbot_plugin_monopoly.main", None)

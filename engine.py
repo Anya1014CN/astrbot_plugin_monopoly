@@ -96,6 +96,17 @@ class Trade:
     take_cash: int
 
 
+def trade_help() -> str:
+    return (
+        "交易只在你自己的经营阶段发起，请从 QQ 成员列表真正 @ 对方。地块编号见地图。\n"
+        "买地：/大富翁 交易 @对方 买 01 100（你付 ¥100，取得对方 01 号地）\n"
+        "卖地：/大富翁 交易 @对方 卖 01 100（你交出 01 号地，收 ¥100）\n"
+        "换地：/大富翁 交易 @对方 换 01 09（用你的 01 号地换对方 09 号地）\n"
+        "请求赠地：/大富翁 交易 @对方 索取地块 01（不付钱，需对方同意）\n"
+        "换地时还可在末尾写“补 100”或“收 100”。发送时只写编号和金额，不要输入尖括号。"
+    )
+
+
 @dataclass
 class Game:
     group_id: str
@@ -658,8 +669,8 @@ class GameManager:
         game.withdrawn.clear()
         self._phase(game, "auction", game.settings.auction_seconds)
         tile = BOARD[game.pending_tile]
-        await self._say(game, f"{tile.name} 开始竞拍。所有在场玩家发送 /大富翁 出价 <金额>，"
-                        f"最低 ¥10，每次至少加 ¥10；可 /大富翁 弃拍。{game.settings.auction_seconds} 秒后结算。")
+        await self._say(game, f"{tile.name} 开始竞拍。所有在场玩家可发送 /大富翁 出价 100（示例金额），"
+                        f"或 /大富翁 弃拍。最低 ¥10，每次至少加 ¥10；{game.settings.auction_seconds} 秒后结算。")
 
     async def _bid(self, game: Game, user_id: str, args: list[str]) -> str:
         if game.phase != "auction":
@@ -667,7 +678,7 @@ class GameManager:
         if user_id in game.withdrawn:
             return "你已退出本次竞拍。"
         if len(args) != 1 or not args[0].isdecimal():
-            return "格式：/大富翁 出价 <整数金额>。"
+            return "请输入整数出价，例如：/大富翁 出价 100。"
         amount = int(args[0])
         minimum = max(game.bids.values(), default=0) + 10
         if amount < minimum or amount > game.players[user_id].cash:
@@ -710,8 +721,12 @@ class GameManager:
     async def _manage(self, game: Game) -> None:
         self._phase(game, "manage", game.settings.choice_seconds)
         await self._say(game, at_message(game.current_id,
-            "可 /大富翁 建房|卖房|抵押|赎回 <地块编号>、/大富翁 交易 @玩家 <给出地块或-> <给出现金> <索取地块或-> <索取现金>；"
-            "完成后发送 /大富翁 结束回合。"))
+            "进入经营阶段。以下编号和金额只是例子，请按状态图选地：\n"
+            "建房：/大富翁 建房 01（你须持有同色整组）\n"
+            "卖房：/大富翁 卖房 01；抵押：/大富翁 抵押 01；赎回：/大富翁 赎回 01\n"
+            "买别人的地：/大富翁 交易 @对方 买 01 100（对方须拥有 01 号地）\n"
+            "其他交易写法：/大富翁 帮助 交易\n"
+            "不再操作：/大富翁 结束回合"))
 
     async def _manage_action(self, game: Game, user_id: str, command: str, args: list[str], target: str | None) -> str:
         if command == "结束回合":
@@ -721,9 +736,9 @@ class GameManager:
         if command == "交易":
             return await self._offer_trade(game, user_id, args, target)
         if command not in {"建房", "卖房", "抵押", "赎回"}:
-            return "当前可用：建房、卖房、抵押、赎回、交易、结束回合。"
+            return "经营阶段可建房、卖房、抵押、赎回或交易。发送 /大富翁 帮助 查看例子。"
         if len(args) != 1 or not args[0].isdecimal():
-            return f"格式：/大富翁 {command} <地块编号>。"
+            return f"请填写地图上的地块编号，例如：/大富翁 {command} 01。"
         index = int(args[0])
         deed = game.deeds.get(index)
         if deed is None or deed.owner != user_id:
@@ -782,28 +797,64 @@ class GameManager:
             raise ValueError("地块编号必须为整数或 -")
         return int(value)
 
+    @classmethod
+    def _trade_terms(cls, args: list[str]) -> tuple[int | None, int, int | None, int]:
+        if not args or any("<" in arg or ">" in arg for arg in args):
+            raise ValueError("尖括号只是旧提示里的说明文字，不需要输入。")
+        verb = args[0]
+        if verb in {"买", "买地", "购买"} and len(args) in {3, 4}:
+            amount = args[-1]
+            if len(args) == 4 and args[2] != "出价":
+                raise ValueError("买地时请写：买 01 100。")
+            if not amount.isdecimal():
+                raise ValueError("买地出价须为非负整数。")
+            return None, int(amount), cls._tile_arg(args[1]), 0
+        if verb in {"卖", "卖地", "出售"} and len(args) in {3, 4}:
+            amount = args[-1]
+            if len(args) == 4 and args[2] != "售价":
+                raise ValueError("卖地时请写：卖 01 100。")
+            if not amount.isdecimal():
+                raise ValueError("卖地售价须为非负整数。")
+            return cls._tile_arg(args[1]), 0, None, int(amount)
+        if verb in {"换", "换地", "交换"} and len(args) in {3, 5}:
+            give_tile, take_tile = cls._tile_arg(args[1]), cls._tile_arg(args[2])
+            give_cash = take_cash = 0
+            if len(args) == 5:
+                if args[3] not in {"补", "收"} or not args[4].isdecimal():
+                    raise ValueError("换地补差价示例：换 01 09 补 100。")
+                if args[3] == "补":
+                    give_cash = int(args[4])
+                else:
+                    take_cash = int(args[4])
+            return give_tile, give_cash, take_tile, take_cash
+        if verb in {"索取", "索取地块", "要地"} and len(args) == 2:
+            return None, 0, cls._tile_arg(args[1]), 0
+        if verb in {"送", "赠送", "赠送地块"} and len(args) == 2:
+            return cls._tile_arg(args[1]), 0, None, 0
+        if len(args) == 4 and args[1].isdecimal() and args[3].isdecimal():
+            return cls._tile_arg(args[0]), int(args[1]), cls._tile_arg(args[2]), int(args[3])
+        raise ValueError("没有识别出交易方式。")
+
     async def _offer_trade(self, game: Game, user_id: str, args: list[str], target: str | None) -> str:
         if target is None or target == user_id or target not in game.active():
-            return "请只 @ 一名仍在场的其他玩家。"
-        if len(args) != 4:
-            return "格式：/大富翁 交易 @玩家 <给出地块或-> <给出现金> <索取地块或-> <索取现金>。"
+            return "请从 QQ 成员列表真正 @ 本局其他玩家。例如：/大富翁 交易 @对方 买 01 100。"
         try:
-            give_tile, take_tile = self._tile_arg(args[0]), self._tile_arg(args[2])
+            give_tile, give_cash, take_tile, take_cash = self._trade_terms(args)
         except ValueError as exc:
-            return str(exc)
-        if not args[1].isdecimal() or not args[3].isdecimal():
-            return "交易现金须为非负整数。"
-        give_cash, take_cash = int(args[1]), int(args[3])
-        if give_tile is None and take_tile is None and give_cash == 0 and take_cash == 0:
-            return "交易内容不能为空。"
+            return f"{exc}\n{trade_help()}"
+        if give_tile is None and take_tile is None:
+            return "这笔交易至少需要包含一块地产。"
         if give_cash > game.players[user_id].cash or take_cash > game.players[target].cash:
             return "交易现金超过当前余额。"
         for index, owner in ((give_tile, user_id), (take_tile, target)):
             if index is None:
                 continue
             deed = game.deeds.get(index)
-            if deed is None or deed.owner != owner:
-                return "交易中的地块不存在或归属不符。"
+            if deed is None:
+                return f"地图上没有 {index:02d} 号地产，请查看 /大富翁 地图。"
+            if deed.owner != owner:
+                holder = "你" if owner == user_id else "被 @ 的玩家"
+                return f"{index:02d} 号「{BOARD[index].name}」不属于{holder}，请先核对玩家状态图。"
             tile = BOARD[index]
             if deed.mortgaged or deed.buildings or (tile.kind == "street" and
                     any(game.deeds[i].buildings for i in color_group(tile.color))):
@@ -811,9 +862,14 @@ class GameManager:
         game.trade = Trade(user_id, target, give_tile, give_cash, take_tile, take_cash)
         self._touch(game)
         self._phase(game, "trade", game.settings.choice_seconds)
-        detail = (f" 提议给出 {self._tile_name(give_tile)}+¥{give_cash}，"
-                  f"换取 {self._tile_name(take_tile)}+¥{take_cash}。发送 /大富翁 接受 或 /大富翁 拒绝。")
-        await self._say(game, player_message(game.players[target], "，", game.players[user_id], detail))
+        offered = "、".join(part for part in (self._tile_name(give_tile) if give_tile is not None else "",
+                                           f"¥{give_cash}" if give_cash else "") if part) or "无"
+        requested = "、".join(part for part in (self._tile_name(take_tile) if take_tile is not None else "",
+                                             f"¥{take_cash}" if take_cash else "") if part) or "无"
+        await self._say(game, player_message(
+            game.players[target], "，请确认 ", game.players[user_id], " 的交易提案：\n",
+            f"你获得：{offered}\n你交出：{requested}\n",
+            "同意发送 /大富翁 接受；不同意发送 /大富翁 拒绝。"))
         return ""
 
     @staticmethod

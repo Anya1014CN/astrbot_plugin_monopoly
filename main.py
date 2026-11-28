@@ -8,7 +8,7 @@ import astrbot.api.star as star
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.core.config.astrbot_config import AstrBotConfig
 
-from .engine import GameManager, Settings, allowed
+from .engine import GameManager, Settings, allowed, trade_help
 from .onebot import OneBotIO, command_parts, mentioned_user
 
 LOG = logging.getLogger(__name__)
@@ -31,11 +31,14 @@ class MonopolyPlugin(star.Star):
     @staticmethod
     def _help() -> str:
         return (
-            "大富翁：/大富翁 创建、加入、退出、开始、状态、地图、帮助、结束、重置。满员自动开局；至少 2 人后房主可手动开始。\n"
-            "回合：机器人 @ 玩家后默认 2 秒自动掷骰并移动；落在空地时 /大富翁 购买 或 放弃；竞拍时 /大富翁 出价 <金额> 或 弃拍。\n"
-            "管理：/大富翁 建房|卖房|抵押|赎回 <地块编号>；/大富翁 交易 @玩家 <给出地块或-> <给出现金> "
-            "<索取地块或-> <索取现金>；对方 /大富翁 接受 或 拒绝；/大富翁 结束回合。\n"
-            "监狱中可在自动掷骰前 /大富翁 保释；不保释则自动尝试掷双骰脱身。"
+            "开局：/大富翁 创建；其他人 /大富翁 加入。至少 2 人后房主可 /大富翁 开始，满员也会自动开始。\n"
+            "行动：轮到玩家后机器人自动掷骰。落在银行空地可 /大富翁 购买 或 /大富翁 放弃。"
+            "竞拍示例：/大富翁 出价 100；退出竞拍：/大富翁 弃拍。\n"
+            "经营示例：/大富翁 建房 01；也可把“建房”换成“卖房”“抵押”“赎回”。"
+            "交易示例：/大富翁 交易 @对方 买 01 100（你付 ¥100 买对方 01 号地）；"
+            "更多交易写法：/大富翁 帮助 交易。完成后 /大富翁 结束回合。\n"
+            "监狱中可在自动掷骰前 /大富翁 保释。查询：/大富翁 状态、/大富翁 地图。"
+            "结束本局：/大富翁 结束。"
         )
 
     @filter.command("大富翁")
@@ -54,9 +57,11 @@ class MonopolyPlugin(star.Star):
 
     async def _dispatch(self, event: AstrMessageEvent) -> str:
         parts = command_parts(event.message_obj.message, event.get_message_str())
-        if not parts or parts[0] == "帮助":
+        if not parts:
             return self._help()
         command, *args = parts
+        if command == "帮助":
+            return trade_help() if args and args[0] == "交易" else self._help()
         if not event.get_group_id():
             return "请在 QQ 群聊中使用大富翁指令。"
         if not hasattr(event, "bot") or not hasattr(event.bot, "call_action"):

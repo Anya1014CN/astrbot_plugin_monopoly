@@ -162,10 +162,13 @@ def _phase_status(game: Game) -> tuple[str, str]:
         return "地产竞拍", f"{tile.index:02d} {tile.name} · 最高出价 ¥{high}（{bidder}）"
     if game.phase == "trade" and game.trade:
         trade = game.trade
-        return "交易待确认", (f"{game.players[trade.from_id].name} 给出 "
-                           f"{BOARD[trade.give_tile].name if trade.give_tile is not None else '无地产'} + ¥{trade.give_cash}；"
-                           f"向 {game.players[trade.to_id].name} 索取 "
-                           f"{BOARD[trade.take_tile].name if trade.take_tile is not None else '无地产'} + ¥{trade.take_cash}")
+        received = "、".join(part for part in (
+            BOARD[trade.give_tile].name if trade.give_tile is not None else "",
+            f"¥{trade.give_cash}" if trade.give_cash else "") if part) or "无"
+        given = "、".join(part for part in (
+            BOARD[trade.take_tile].name if trade.take_tile is not None else "",
+            f"¥{trade.take_cash}" if trade.take_cash else "") if part) or "无"
+        return "交易待确认", f"等待 {game.players[trade.to_id].name}：获得 {received}；交出 {given}"
     return "资产管理", f"当前玩家：{current} · 可建房、卖房、抵押、赎回或结束回合"
 
 
