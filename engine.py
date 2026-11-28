@@ -118,6 +118,7 @@ class Game:
     players: dict[str, Player]
     order: list[str]
     host_id: str = ""
+    manual_names: set[str] = field(default_factory=set)
     game_id: str = field(default_factory=lambda: secrets.token_hex(6))
     phase: str = "lobby"
     round_no: int = 0
@@ -394,6 +395,25 @@ class GameManager:
                 await self._say(game, self._lobby_message(game, "加入成功。"), menu="lobby")
             return ""
 
+    async def rename(self, group_id: str, user_id: str, name: str) -> str:
+        name = name.strip()
+        if not name or len(name) > 12 or any(char in name for char in "\r\n<>[]"):
+            return "请发送 /大富翁 昵称 你的名字，名字限 1–12 字且不能包含换行或特殊标记。"
+        async with self.lock:
+            game = self.games.get(group_id)
+            if not game or user_id not in game.players:
+                return "请先创建或加入本群大富翁游戏，再设置昵称。"
+            player = game.players[user_id]
+            player.name = name
+            game.manual_names.add(user_id)
+            self._touch(game)
+            if game.phase == "lobby":
+                await self._say(game, self._lobby_message(game, "昵称已更新。"), menu="lobby")
+            else:
+                await self._state_images(game)
+                await self._say(game, player_message(player, f" 的显示名已改为「{name}」。"))
+            return ""
+
     async def leave(self, group_id: str, user_id: str) -> str:
         async with self.lock:
             game = self.games.get(group_id)
@@ -402,6 +422,7 @@ class GameManager:
             if user_id not in game.players:
                 return "你尚未报名。"
             player = game.players.pop(user_id)
+            game.manual_names.discard(user_id)
             game.order.remove(user_id)
             if not game.order:
                 self._close(game)

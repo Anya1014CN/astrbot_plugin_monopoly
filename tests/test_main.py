@@ -238,6 +238,47 @@ class OfficialEvent(Event):
 
 
 class EntryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_qq_official_nickname_from_raw_message_survives_create_button(self):
+        with patch.dict(sys.modules, _astrbot_stubs()):
+            for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):
+                sys.modules.pop(name, None)
+            module = importlib.import_module("astrbot_plugin_monopoly.main")
+            context = OfficialContext()
+            plugin = module.MonopolyPlugin(context, {"player_count": 3})
+            try:
+                opened = OfficialEvent("/大富翁", "open-1")
+                opened.get_sender_name = lambda: ""
+                opened.message_obj.raw_message.raw_data = {"author": {"member_nickname": "小明"}}
+                [item async for item in plugin.monopoly(opened)]
+                row = next(component for component in context.sent[-1][1].chain
+                           if hasattr(component, "buttons"))
+                create = row.buttons[0]
+                clicked = OfficialEvent("", "open-1", types.SimpleNamespace(
+                    action_id=create.id, data=create.action.data))
+                clicked.get_sender_name = lambda: ""
+                [item async for item in plugin.monopoly_button(clicked)]
+                game = plugin.manager.games["group-openid"]
+                self.assertEqual(game.players["open-1"].name, "小明")
+
+                joined = OfficialEvent("/大富翁 加入", "open-2")
+                joined.get_sender_name = lambda: ""
+                joined.message_obj.raw_message.author = types.SimpleNamespace(member_nickname="小红")
+                [item async for item in plugin.monopoly(joined)]
+                self.assertEqual(game.players["open-2"].name, "小红")
+
+                changed = OfficialEvent("/大富翁 昵称 红队队长", "open-2")
+                changed.get_sender_name = lambda: ""
+                [item async for item in plugin.monopoly(changed)]
+                self.assertEqual(game.players["open-2"].name, "红队队长")
+                profile = OfficialEvent("/大富翁 状态", "open-2")
+                profile.message_obj.raw_message.raw_data = {"author": {"member_nickname": "小红"}}
+                [item async for item in plugin.monopoly(profile)]
+                self.assertEqual(game.players["open-2"].name, "红队队长")
+            finally:
+                await plugin.terminate()
+                for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):
+                    sys.modules.pop(name, None)
+
     async def test_qq_official_entry_create_button(self):
         with patch.dict(sys.modules, _astrbot_stubs()):
             for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):

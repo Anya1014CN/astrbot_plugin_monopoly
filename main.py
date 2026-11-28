@@ -21,6 +21,7 @@ class MonopolyPlugin(star.Star):
         super().__init__(context)
         self.config = config
         self.manager = GameManager()
+        self.official_names: dict[tuple[str, str], str] = {}
 
     async def terminate(self) -> None:
         await self.manager.shutdown()
@@ -36,14 +37,40 @@ class MonopolyPlugin(star.Star):
 
     @staticmethod
     def _sender_name(event: AstrMessageEvent) -> str | None:
-        name = event.get_sender_name()
-        return name.strip() if isinstance(name, str) and name.strip() else None
+        raw = getattr(event.message_obj, "raw_message", None)
+        raw_data = getattr(raw, "raw_data", None)
+        author_data = raw_data.get("author", {}) if isinstance(raw_data, dict) else {}
+        author = getattr(raw, "author", None)
+        getter = getattr(event, "get_sender_group_nickname", None)
+        candidates = [
+            getter() if callable(getter) else None,
+            getattr(author, "member_nickname", None),
+            author_data.get("member_nickname") if isinstance(author_data, dict) else None,
+            event.get_sender_name(),
+        ]
+        for name in candidates:
+            if isinstance(name, str) and name.strip():
+                return name.strip()
+        return None
 
     def _bind_official_event(self, event: AstrMessageEvent) -> None:
         if self._official(event) and event.get_group_id():
-            game = self.manager.games.get(str(event.get_group_id()))
+            group_id = str(event.get_group_id())
+            user_id = str(event.get_sender_id())
+            name = self._sender_name(event)
+            if name:
+                self.official_names[group_id, user_id] = name
+            game = self.manager.games.get(group_id)
             if game and hasattr(game.io, "bind_event"):
                 game.io.bind_event(event)
+                if name:
+                    game.io.remember_name(user_id, name)
+                    if user_id in game.players and user_id not in game.manual_names:
+                        game.players[user_id].name = name
+
+    def _official_name(self, event: AstrMessageEvent) -> str | None:
+        return (self._sender_name(event) or self.official_names.get(
+            (str(event.get_group_id()), str(event.get_sender_id()))))
 
     @staticmethod
     def _help() -> str:
@@ -55,7 +82,8 @@ class MonopolyPlugin(star.Star):
             "交易示例：/大富翁 交易 @对方 买 01 100（你付 ¥100 买对方 01 号地）；"
             "更多交易写法：/大富翁 帮助 交易。完成后 /大富翁 结束回合。\n"
             "监狱中可在自动掷骰前 /大富翁 保释。查询：/大富翁 状态、/大富翁 地图。"
-            "结束本局：/大富翁 结束。"
+            "结束本局：/大富翁 结束。\n"
+            "昵称未显示时，发送 /大富翁 昵称 你的名字。"
         )
 
     @staticmethod
@@ -117,7 +145,7 @@ class MonopolyPlugin(star.Star):
             return await self._create_game(event)
         if command == "加入":
             return await self.manager.join(group_id, user_id,
-                                           display_name=self._sender_name(event) if official else None)
+                                           display_name=self._official_name(event) if official else None)
         if command == "退出":
             return await self.manager.leave(group_id, user_id)
         if command == "开始":
@@ -126,6 +154,8 @@ class MonopolyPlugin(star.Star):
             return await self.manager.status(group_id)
         if command == "地图":
             return await self.manager.map(group_id)
+        if command == "昵称":
+            return await self.manager.rename(group_id, user_id, " ".join(args))
         if command in {"结束", "重置"}:
             if not self._authorized(event, "end"):
                 return "你没有结束或重置游戏的权限。"
@@ -155,11 +185,11 @@ class MonopolyPlugin(star.Star):
         if official:
             from .qqofficial import QQOfficialIO
             io = QQOfficialIO(event, group_id)
-            io.remember_name(user_id, self._sender_name(event))
+            io.remember_name(user_id, self._official_name(event))
         else:
             io = OneBotIO(event.bot, str(event.message_obj.self_id), group_id)
         return await self.manager.create(group_id, user_id, io, settings,
-                                         display_name=self._sender_name(event) if official else None)
+                                         display_name=self._official_name(event) if official else None)
 
     @filter.button_action()
     async def monopoly_button(self, event: AstrMessageEvent):
@@ -203,7 +233,7 @@ class MonopolyPlugin(star.Star):
         if data.get("t") != game.phase_token:
             return "游戏已经进入下一阶段，请使用最新消息中的按钮。"
         if operation == "join":
-            return await self.manager.join(group_id, user_id, self._sender_name(event))
+            return await self.manager.join(group_id, user_id, self._official_name(event))
         if operation == "leave":
             return await self.manager.leave(group_id, user_id)
         if operation == "start":
