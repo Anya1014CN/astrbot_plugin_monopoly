@@ -4,7 +4,7 @@
 
 ## 安装
 
-将 `astrbot_plugin_monopoly` 目录放入 AstrBot 的 `data/plugins/`，在 AstrBot 运行环境安装 `requirements.txt` 中的 Pillow，然后在后台重载插件。OneBot v11 需要 `send_group_msg` 和 `get_group_member_info`；插件优先使用群名片，查询失败回退到 QQ 号。QQ 官方机器人需在 AstrBot 中配置 `qq_official`（WebSocket）或 `qq_official_webhook` 接入，并在 QQ 开放平台启用群消息、原生 Markdown 与互动按钮能力；群用户以 OpenID 标识。
+将 `astrbot_plugin_monopoly` 目录放入 AstrBot 的 `data/plugins/`，在 AstrBot 运行环境安装 `requirements.txt` 中的 Pillow，然后在后台重载插件。OneBot v11 需要 `send_group_msg` 和 `get_group_member_info`；插件优先使用群名片，查询失败回退到 QQ 号。QQ 官方机器人需在 AstrBot 中配置 `qq_official`（WebSocket）或 `qq_official_webhook` 接入，并在 QQ 开放平台启用群消息、原生 Markdown 与互动按钮能力；群用户以 OpenID 标识。QQ 官方消息优先使用触发消息或按钮事件进行被动回复。长时间无人输入时，自动回合可能耗尽被动回复额度；群管理员可在手机 QQ 的群聊设置 → 机器人设置中开启「机器人主动在群聊内发言」，保障自动流程继续发消息。
 
 ## QQ 官方按钮
 

@@ -199,7 +199,8 @@ class OfficialContext:
 class OfficialEvent(Event):
     def __init__(self, text, sender="open-1", interaction=None):
         super().__init__(text, sender)
-        self.message_obj.raw_message = types.SimpleNamespace(content=text)
+        self.message_obj.message_id = "message-1"
+        self.message_obj.raw_message = types.SimpleNamespace(content=text, event_id="event-1")
         self._interaction = interaction
         self.unified_msg_origin = "qq_official:GroupMessage:group-openid"
         self.context = OfficialContext.current
@@ -215,6 +216,7 @@ class OfficialEvent(Event):
         return self._interaction
 
     async def _post_group_message(self, **payload):
+        assert ("msg_id" in payload) != ("event_id" in payload)
         self.context.payloads.append(payload)
         parser = sys.modules["astrbot.core.platform.sources.qqofficial.qqofficial_message_event"].QQOfficialMessageEvent
         self.context.sent.append((payload["group_openid"], parser.last_chain))
@@ -238,6 +240,8 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(opened.stopped)
                 self.assertEqual(plugin.manager.games, {})
                 self.assertEqual(context.payloads[0]["msg_type"], 2)
+                self.assertEqual(context.payloads[0]["msg_id"], "message-1")
+                self.assertNotIn("event_id", context.payloads[0])
                 self.assertEqual(context.payloads[0]["markdown"].content, plugin._help())
                 self.assertIn("keyboard", context.payloads[0])
                 row = next(component for component in context.sent[-1][1].chain
@@ -248,6 +252,8 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                     action_id=create.id, data=create.action.data))
                 self.assertEqual([item async for item in plugin.monopoly_button(clicked)], [])
                 self.assertIn("group-openid", plugin.manager.games)
+                self.assertEqual(context.payloads[-1]["event_id"], "event-1")
+                self.assertNotIn("msg_id", context.payloads[-1])
             finally:
                 await plugin.terminate()
                 for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):
@@ -418,10 +424,12 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                     [item async for item in plugin.monopoly(OfficialEvent(text, sender))]
                 game = plugin.manager.games["group-openid"]
                 self.assertEqual(game.phase, "roll")
+                self.assertEqual(len(context.sent), 2)
                 plugin.manager.rng = type("Dice", (), {"randint": lambda self, a, b: next(self.values),
                                                        "values": iter((1, 2))})()
                 await plugin.manager._phase_timer(game, "roll", game.phase_token, 0)
                 self.assertEqual(game.phase, "buy")
+                self.assertEqual(len(context.sent), 5)
                 image_messages = [chain for _, chain in context.sent
                                   if any(hasattr(component, "data") and isinstance(component.data, bytes)
                                          for component in chain.chain)]

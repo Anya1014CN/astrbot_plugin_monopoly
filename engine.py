@@ -206,6 +206,17 @@ class GameManager:
     async def _flush_messages(self, game: Game) -> None:
         messages = game.queued_messages or []
         game.queued_messages = None
+        if messages and getattr(game.io, "combine_queued_messages", False):
+            combined: list[dict[str, Any]] = []
+            for message, _ in messages:
+                if combined:
+                    combined.append({"type": "text", "data": {"text": "\n"}})
+                if isinstance(message, str):
+                    combined.append({"type": "text", "data": {"text": message}})
+                else:
+                    combined.extend(message)
+            await self._send_now(game, combined, messages[-1][1])
+            return
         for message, menu in messages:
             await self._send_now(game, message, menu)
 
@@ -376,10 +387,10 @@ class GameManager:
             game.players[user_id] = Player(user_id, name)
             game.order.append(user_id)
             self._touch(game)
-            await self._say(game, self._lobby_message(game, "加入成功。"),
-                            menu="lobby" if len(game.players) < game.settings.player_count else None)
             if len(game.players) == game.settings.player_count:
                 await self._start(game)
+            else:
+                await self._say(game, self._lobby_message(game, "加入成功。"), menu="lobby")
             return ""
 
     async def leave(self, group_id: str, user_id: str) -> str:
@@ -458,6 +469,9 @@ class GameManager:
             return "" if await self._state_images(game) else "状态图片发送失败，请查看 /大富翁 状态。"
 
     async def _start(self, game: Game) -> None:
+        combine = getattr(game.io, "combine_queued_messages", False)
+        if combine:
+            game.queued_messages = []
         self.rng.shuffle(game.order)
         game.round_no = 1
         parts: list[str | Player] = ["房主已开始游戏，抽签顺序：" if len(game.order) < game.settings.player_count
@@ -467,6 +481,8 @@ class GameManager:
         parts.append("\n每人初始 ¥1500，无轮数上限。")
         await self._say(game, player_message(*parts))
         await self._prompt_roll(game)
+        if combine:
+            await self._flush_messages(game)
 
     async def _prompt_roll(self, game: Game) -> None:
         player = game.players[game.current_id]

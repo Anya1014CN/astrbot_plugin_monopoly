@@ -41,6 +41,7 @@ def official_command_parts(event: Any) -> tuple[list[str], list[str]]:
 
 class QQOfficialIO:
     separate_images = True
+    combine_queued_messages = True
 
     def __init__(self, event: Any, group_id: str) -> None:
         self.event = event
@@ -73,6 +74,17 @@ class QQOfficialIO:
             "markdown": MarkdownPayload(content=content),
             "msg_seq": random.randint(1, 10000),
         }
+        interaction = self.event.get_button_interaction()
+        if interaction is not None:
+            event_id = getattr(self.event.message_obj.raw_message, "event_id", None)
+            if not event_id:
+                raise ValueError("QQ 按钮事件缺少 event_id，无法回复")
+            payload["event_id"] = event_id
+        else:
+            msg_id = getattr(self.event.message_obj, "message_id", None)
+            if not msg_id:
+                raise ValueError("QQ 群消息缺少 msg_id，无法回复")
+            payload["msg_id"] = msg_id
         if keyboard:
             payload["keyboard"] = keyboard
         await self.event.bot.api.post_group_message(**payload)
