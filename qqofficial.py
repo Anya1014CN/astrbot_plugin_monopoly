@@ -18,6 +18,18 @@ BUTTON_PREFIX = "monopoly:"
 MENTION = re.compile(r'<qqbot-at-user\s+id="([^"]+)"\s*/?>')
 
 
+def entry_components(text: str, group_id: str) -> list[Any]:
+    return [
+        Comp.Plain(text),
+        Comp.ActionRow(buttons=[Comp.Button(
+            id=f"{BUTTON_PREFIX}create",
+            label="创建游戏",
+            action=Comp.Button.CallbackAction(data={"g": group_id, "op": "create"}),
+            style=Comp.Button.Style.PRIMARY,
+        )], action_timeout=3600),
+    ]
+
+
 def official_command_parts(event: Any) -> tuple[list[str], list[str]]:
     raw = getattr(event.message_obj, "raw_message", None)
     content = getattr(raw, "content", None) or event.get_message_str()
@@ -42,20 +54,6 @@ class QQOfficialIO:
     def remember_name(self, user_id: str, name: str | None) -> None:
         if name and name.strip():
             self.names[user_id] = name.strip()
-
-    async def send_entry(self, text: str) -> None:
-        row = Comp.ActionRow(buttons=[Comp.Button(
-            id=f"{BUTTON_PREFIX}create",
-            label="创建游戏",
-            action=Comp.Button.CallbackAction(data={"g": self.group_id, "op": "create"}),
-            style=Comp.Button.Style.PRIMARY,
-        )], action_timeout=3600)
-        try:
-            await self.context.send_message(self.origin,
-                                            MessageChain(chain=[Comp.Plain(text), row]))
-        except Exception:
-            LOG.exception("QQ official entry keyboard failed; retrying as text")
-            await self.context.send_message(self.origin, MessageChain(chain=[Comp.Plain(text)]))
 
     async def member_name(self, user_id: str) -> str:
         return self.names.get(user_id, f"玩家{user_id[-6:]}")

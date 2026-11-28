@@ -55,13 +55,27 @@ class MonopolyPlugin(star.Star):
     async def monopoly(self, event: AstrMessageEvent):
         event.stop_event()
         try:
+            if self._official(event) and event.get_group_id():
+                from .qqofficial import entry_components, official_command_parts
+                parts, _ = official_command_parts(event)
+                if not parts or parts == ["帮助"]:
+                    try:
+                        yield event.chain_result(entry_components(self._help(), str(event.get_group_id())))
+                    except Exception:
+                        LOG.exception("Monopoly entry button unavailable; replying with text")
+                        yield event.plain_result(self._help())
+                    return
             result = await self._dispatch(event)
             if event.get_group_id() and await self.manager.take_send_failure(str(event.get_group_id())):
                 notice = "群消息发送失败，但本群对局仍保留。可用 /大富翁 状态 查看进度。"
                 result = f"{result}\n{notice}" if result else notice
         except Exception:
             LOG.exception("Monopoly command failed")
-            result = "大富翁操作失败；本群对局状态已保留，请用 /大富翁 状态 查看。"
+            group_id = event.get_group_id()
+            if group_id and str(group_id) in self.manager.games:
+                result = "大富翁操作失败；本群对局状态已保留，请用 /大富翁 状态 查看。"
+            else:
+                result = "大富翁操作失败，本群尚未创建游戏。请用 /大富翁 创建 重试。"
         if result:
             yield event.plain_result(result)
 
@@ -74,19 +88,9 @@ class MonopolyPlugin(star.Star):
             parts = command_parts(event.message_obj.message, event.get_message_str())
             mentions = []
         if not parts:
-            if official and event.get_group_id():
-                from .qqofficial import QQOfficialIO
-                await QQOfficialIO(self.context, event.unified_msg_origin,
-                                   str(event.get_group_id())).send_entry(self._help())
-                return ""
             return self._help()
         command, *args = parts
         if command == "帮助":
-            if official and event.get_group_id() and not (args and args[0] == "交易"):
-                from .qqofficial import QQOfficialIO
-                await QQOfficialIO(self.context, event.unified_msg_origin,
-                                   str(event.get_group_id())).send_entry(self._help())
-                return ""
             return trade_help() if args and args[0] == "交易" else self._help()
         if not event.get_group_id():
             return "请在 QQ 群聊中使用大富翁指令。"

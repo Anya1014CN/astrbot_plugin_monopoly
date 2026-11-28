@@ -136,6 +136,9 @@ class Event:
     def plain_result(self, text):
         return text
 
+    def chain_result(self, chain):
+        return types.SimpleNamespace(chain=chain)
+
 
 class OfficialContext:
     def __init__(self):
@@ -172,10 +175,12 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
             plugin = module.MonopolyPlugin(context, {"player_count": 2})
             try:
                 opened = OfficialEvent("/大富翁")
-                self.assertEqual([item async for item in plugin.monopoly(opened)], [])
+                replies = [item async for item in plugin.monopoly(opened)]
+                self.assertEqual(len(replies), 1)
                 self.assertTrue(opened.stopped)
                 self.assertEqual(plugin.manager.games, {})
-                row = next(component for component in context.sent[-1][1].chain
+                self.assertEqual(context.sent, [])
+                row = next(component for component in replies[0].chain
                            if hasattr(component, "buttons"))
                 create = row.buttons[0]
                 self.assertEqual(create.label, "创建游戏")
@@ -183,6 +188,28 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                     action_id=create.id, data=create.action.data))
                 self.assertEqual([item async for item in plugin.monopoly_button(clicked)], [])
                 self.assertIn("group-openid", plugin.manager.games)
+            finally:
+                await plugin.terminate()
+                for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):
+                    sys.modules.pop(name, None)
+
+    async def test_qq_official_entry_falls_back_to_text(self):
+        with patch.dict(sys.modules, _astrbot_stubs()):
+            for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):
+                sys.modules.pop(name, None)
+            module = importlib.import_module("astrbot_plugin_monopoly.main")
+            context = OfficialContext()
+            plugin = module.MonopolyPlugin(context, {"player_count": 2})
+            try:
+                qqofficial = importlib.import_module("astrbot_plugin_monopoly.qqofficial")
+                with patch.object(qqofficial,
+                                  "entry_components", side_effect=RuntimeError("button unavailable")):
+                    replies = [item async for item in plugin.monopoly(OfficialEvent("/大富翁"))]
+                self.assertEqual(replies, [plugin._help()])
+                self.assertEqual(plugin.manager.games, {})
+                self.assertEqual(context.sent, [])
+                status = [item async for item in plugin.monopoly(OfficialEvent("/大富翁 状态"))]
+                self.assertEqual(status, ["本群没有进行中的大富翁游戏。"])
             finally:
                 await plugin.terminate()
                 for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):
