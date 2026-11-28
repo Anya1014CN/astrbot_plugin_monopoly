@@ -69,7 +69,7 @@ class OneBotIO:
             raise RuntimeError("OneBot action failed")
         return result
 
-    async def group(self, message: str | list[dict[str, Any]]) -> None:
+    async def group(self, message: str | list[dict[str, Any]], *, menu: str | None = None) -> None:
         result = await self.bot.send_group_msg(
             group_id=int(self.group_id), message=message, **self.routing
         )

@@ -4,6 +4,8 @@ import importlib
 import sys
 import types
 import unittest
+from dataclasses import dataclass
+from enum import Enum
 from unittest.mock import patch
 
 
@@ -11,6 +13,7 @@ def _astrbot_stubs():
     api = types.ModuleType("astrbot.api")
     star = types.ModuleType("astrbot.api.star")
     event = types.ModuleType("astrbot.api.event")
+    components = types.ModuleType("astrbot.api.message_components")
     config = types.ModuleType("astrbot.core.config.astrbot_config")
 
     class Star:
@@ -22,16 +25,72 @@ def _astrbot_stubs():
         def command(name):
             return lambda handler: handler
 
+        @staticmethod
+        def button_action(action_id=None):
+            return lambda handler: handler
+
+    @dataclass
+    class MessageChain:
+        chain: list
+
+    @dataclass
+    class Plain:
+        text: str
+
+    @dataclass
+    class At:
+        qq: str
+
+    @dataclass
+    class Image:
+        data: bytes
+
+        @staticmethod
+        def fromBytes(data):
+            return Image(data)
+
+    @dataclass
+    class CallbackAction:
+        data: dict
+
+    @dataclass
+    class Button:
+        id: str
+        label: str
+        action: CallbackAction
+        style: str = "default"
+
+    Button.CallbackAction = CallbackAction
+    class Style(str, Enum):
+        DEFAULT = "default"
+        PRIMARY = "primary"
+        SUCCESS = "success"
+        DANGER = "danger"
+
+    Button.Style = Style
+
+    @dataclass
+    class ActionRow:
+        buttons: list
+        action_timeout: float | None = None
+
     star.Star = Star
     star.Context = object
     event.AstrMessageEvent = object
     event.filter = Filter()
+    event.MessageChain = MessageChain
+    components.Plain = Plain
+    components.At = At
+    components.Image = Image
+    components.Button = Button
+    components.ActionRow = ActionRow
     config.AstrBotConfig = dict
     return {
         "astrbot": types.ModuleType("astrbot"),
         "astrbot.api": api,
         "astrbot.api.star": star,
         "astrbot.api.event": event,
+        "astrbot.api.message_components": components,
         "astrbot.core": types.ModuleType("astrbot.core"),
         "astrbot.core.config": types.ModuleType("astrbot.core.config"),
         "astrbot.core.config.astrbot_config": config,
@@ -59,6 +118,12 @@ class Event:
     def get_group_id(self):
         return "100"
 
+    def get_platform_name(self):
+        return "aiocqhttp"
+
+    def get_sender_name(self):
+        return f"玩家{self.sender}"
+
     def get_sender_id(self):
         return self.sender
 
@@ -72,7 +137,191 @@ class Event:
         return text
 
 
+class OfficialContext:
+    def __init__(self):
+        self.sent = []
+
+    async def send_message(self, origin, chain):
+        self.sent.append((origin, chain))
+
+
+class OfficialEvent(Event):
+    def __init__(self, text, sender="open-1", interaction=None):
+        super().__init__(text, sender)
+        self.message_obj.raw_message = types.SimpleNamespace(content=text)
+        self._interaction = interaction
+        self.unified_msg_origin = "qq_official:GroupMessage:group-openid"
+
+    def get_group_id(self):
+        return "group-openid"
+
+    def get_platform_name(self):
+        return "qq_official"
+
+    def get_button_interaction(self):
+        return self._interaction
+
+
 class EntryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_qq_official_entry_create_button(self):
+        with patch.dict(sys.modules, _astrbot_stubs()):
+            for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):
+                sys.modules.pop(name, None)
+            module = importlib.import_module("astrbot_plugin_monopoly.main")
+            context = OfficialContext()
+            plugin = module.MonopolyPlugin(context, {"player_count": 2})
+            try:
+                opened = OfficialEvent("/大富翁")
+                self.assertEqual([item async for item in plugin.monopoly(opened)], [])
+                self.assertTrue(opened.stopped)
+                self.assertEqual(plugin.manager.games, {})
+                row = next(component for component in context.sent[-1][1].chain
+                           if hasattr(component, "buttons"))
+                create = row.buttons[0]
+                self.assertEqual(create.label, "创建游戏")
+                clicked = OfficialEvent("", "open-1", types.SimpleNamespace(
+                    action_id=create.id, data=create.action.data))
+                self.assertEqual([item async for item in plugin.monopoly_button(clicked)], [])
+                self.assertIn("group-openid", plugin.manager.games)
+            finally:
+                await plugin.terminate()
+                for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):
+                    sys.modules.pop(name, None)
+
+    async def test_qq_official_trade_can_be_completed_with_buttons(self):
+        with patch.dict(sys.modules, _astrbot_stubs()):
+            for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):
+                sys.modules.pop(name, None)
+            module = importlib.import_module("astrbot_plugin_monopoly.main")
+            context = OfficialContext()
+            plugin = module.MonopolyPlugin(context, {"player_count": 2})
+            try:
+                for text, sender in (("/大富翁 创建", "open-1"), ("/大富翁 加入", "open-2")):
+                    [item async for item in plugin.monopoly(OfficialEvent(text, sender))]
+                game = plugin.manager.games["group-openid"]
+                game.order = ["open-1", "open-2"]
+                game.turn_index = 0
+                game.deeds[1].owner = "open-2"
+                game.phase = "manage"
+
+                async def click(label, sender):
+                    rows = [component for component in context.sent[-1][1].chain
+                            if hasattr(component, "buttons")]
+                    button = next(button for row in rows for button in row.buttons if button.label == label)
+                    event = OfficialEvent("", sender, types.SimpleNamespace(
+                        action_id=button.id, data=button.action.data))
+                    reply = [item async for item in plugin.monopoly_button(event)]
+                    self.assertTrue(event.stopped)
+                    return reply, button
+
+                await game.io.group("经营操作", menu="manage")
+                self.assertEqual((await click("交易", "open-1"))[0], [])
+                self.assertEqual((await click("玩家open-2", "open-1"))[0], [])
+                self.assertEqual((await click("买地", "open-1"))[0], [])
+                self.assertEqual((await click("01 晨光路", "open-1"))[0], [])
+                reply, price_button = await click("¥60", "open-1")
+                self.assertEqual(reply, [])
+                self.assertEqual(game.phase, "trade")
+                self.assertEqual(game.trade.to_id, "open-2")
+                confirm = [component for component in context.sent[-1][1].chain
+                           if hasattr(component, "buttons")][0].buttons
+                accept = next(button for button in confirm if button.label == "接受交易")
+                unauthorized = OfficialEvent("", "open-1", types.SimpleNamespace(
+                    action_id=accept.id, data=accept.action.data))
+                self.assertIn("被邀请", [item async for item in plugin.monopoly_button(unauthorized)][0])
+                accepted = OfficialEvent("", "open-2", types.SimpleNamespace(
+                    action_id=accept.id, data=accept.action.data))
+                self.assertEqual([item async for item in plugin.monopoly_button(accepted)], [])
+                self.assertEqual(game.deeds[1].owner, "open-1")
+                self.assertEqual(game.players["open-1"].cash, 1440)
+                stale = OfficialEvent("", "open-1", types.SimpleNamespace(
+                    action_id=price_button.id, data=price_button.action.data))
+                self.assertIn("下一阶段", [item async for item in plugin.monopoly_button(stale)][0])
+            finally:
+                await plugin.terminate()
+                for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):
+                    sys.modules.pop(name, None)
+
+    async def test_qq_official_lobby_buttons_and_stale_clicks(self):
+        with patch.dict(sys.modules, _astrbot_stubs()):
+            for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):
+                sys.modules.pop(name, None)
+            module = importlib.import_module("astrbot_plugin_monopoly.main")
+            context = OfficialContext()
+            plugin = module.MonopolyPlugin(context, {"player_count": 3})
+            try:
+                created = OfficialEvent("/大富翁 创建")
+                self.assertEqual([item async for item in plugin.monopoly(created)], [])
+                self.assertTrue(created.stopped)
+                game = plugin.manager.games["group-openid"]
+                self.assertEqual(game.players["open-1"].name, "玩家open-1")
+                buttons = [component for component in context.sent[-1][1].chain
+                           if hasattr(component, "buttons")][0].buttons
+                join = next(button for button in buttons if button.label == "加入")
+                callback = types.SimpleNamespace(action_id=join.id, data=join.action.data)
+                other = OfficialEvent("", "open-2", callback)
+                self.assertEqual([item async for item in plugin.monopoly_button(other)], [])
+                self.assertTrue(other.stopped)
+                self.assertEqual(len(game.players), 2)
+                stale = OfficialEvent("", "open-3", types.SimpleNamespace(
+                    action_id=join.id, data={**join.action.data, "n": "old-game"}))
+                self.assertIn("已结束的对局", [item async for item in plugin.monopoly_button(stale)][0])
+                self.assertEqual(len(game.players), 2)
+
+                lobby_buttons = [component for component in context.sent[-1][1].chain
+                                 if hasattr(component, "buttons")][0].buttons
+                start = next(button for button in lobby_buttons if button.label == "开始")
+                denied = OfficialEvent("", "open-2", types.SimpleNamespace(
+                    action_id=start.id, data=start.action.data))
+                self.assertIn("只有房主", [item async for item in plugin.monopoly_button(denied)][0])
+                host = OfficialEvent("", "open-1", types.SimpleNamespace(
+                    action_id=start.id, data=start.action.data))
+                self.assertEqual([item async for item in plugin.monopoly_button(host)], [])
+                self.assertEqual(game.phase, "roll")
+                self.assertTrue(any(hasattr(component, "buttons") for _, chain in context.sent
+                                    for component in chain.chain))
+                expired = OfficialEvent("", "open-3", types.SimpleNamespace(
+                    action_id=join.id, data=join.action.data))
+                self.assertIn("下一阶段", [item async for item in plugin.monopoly_button(expired)][0])
+            finally:
+                await plugin.terminate()
+                for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):
+                    sys.modules.pop(name, None)
+
+    async def test_qq_official_buy_button_and_two_image_messages(self):
+        with patch.dict(sys.modules, _astrbot_stubs()):
+            for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):
+                sys.modules.pop(name, None)
+            module = importlib.import_module("astrbot_plugin_monopoly.main")
+            context = OfficialContext()
+            plugin = module.MonopolyPlugin(context, {"player_count": 2})
+            try:
+                for text, sender in (("/大富翁 创建", "open-1"), ("/大富翁 加入", "open-2")):
+                    [item async for item in plugin.monopoly(OfficialEvent(text, sender))]
+                game = plugin.manager.games["group-openid"]
+                self.assertEqual(game.phase, "roll")
+                plugin.manager.rng = type("Dice", (), {"randint": lambda self, a, b: next(self.values),
+                                                       "values": iter((1, 2))})()
+                await plugin.manager._phase_timer(game, "roll", game.phase_token, 0)
+                self.assertEqual(game.phase, "buy")
+                image_messages = [chain for _, chain in context.sent
+                                  if any(hasattr(component, "data") and isinstance(component.data, bytes)
+                                         for component in chain.chain)]
+                self.assertEqual(len(image_messages), 2)
+                self.assertEqual(len(image_messages[0].chain), 1)
+                self.assertEqual(len(image_messages[1].chain), 1)
+                buttons = [component for _, chain in context.sent for component in chain.chain
+                           if hasattr(component, "buttons")]
+                buy = next(button for button in buttons[-1].buttons if button.label == "购买地产")
+                actor = OfficialEvent("", game.current_id, types.SimpleNamespace(
+                    action_id=buy.id, data=buy.action.data))
+                self.assertEqual([item async for item in plugin.monopoly_button(actor)], [])
+                self.assertEqual(game.deeds[3].owner, game.current_id)
+            finally:
+                await plugin.terminate()
+                for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):
+                    sys.modules.pop(name, None)
+
     async def test_trade_help_has_copyable_examples(self):
         with patch.dict(sys.modules, _astrbot_stubs()):
             sys.modules.pop("astrbot_plugin_monopoly.main", None)

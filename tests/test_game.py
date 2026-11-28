@@ -7,6 +7,7 @@ import unittest
 from PIL import Image
 
 from astrbot_plugin_monopoly.board import BOARD, color_group
+from astrbot_plugin_monopoly.buttons import menu_choices, wizard_choices
 from astrbot_plugin_monopoly.engine import GameManager, Settings, allowed
 from astrbot_plugin_monopoly.onebot import OneBotIO, command_parts, mentioned_user
 from astrbot_plugin_monopoly.render import render_board, render_event, render_status
@@ -34,7 +35,7 @@ class FakeIO:
         self.events = []
         self.fail_images = fail_images
 
-    async def group(self, message):
+    async def group(self, message, *, menu=None):
         self.messages.append(message)
         self.events.append("text")
 
@@ -405,6 +406,40 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
 
 
 class BoundaryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_qq_keyboard_choices_cover_each_game_stage(self):
+        from astrbot_plugin_monopoly.engine import Game, Player, Trade
+
+        players = {str(i): Player(str(i), f"玩家{i}") for i in range(1, 4)}
+        game = Game("group-openid", FakeIO(), Settings(player_count=3), players, list(players))
+        self.assertIn("加入", [choice.label for choice in menu_choices(game, "lobby")])
+        game.phase = "buy"
+        self.assertIn("购买地产", [choice.label for choice in menu_choices(game, "buy")])
+        game.phase = "auction"
+        self.assertIn("出价¥10", [choice.label for choice in menu_choices(game, "auction")])
+        game.phase = "manage"
+        self.assertIn("交易", [choice.label for choice in menu_choices(game, "manage")])
+        game.phase = "trade"
+        game.trade = Trade("1", "2", None, 100, 1, 0)
+        self.assertIn("接受交易", [choice.label for choice in menu_choices(game, "trade_confirm")])
+
+    async def test_qq_keyboard_paginates_large_property_list(self):
+        from astrbot_plugin_monopoly.engine import Game, Player
+
+        players = {str(i): Player(str(i), f"玩家{i}") for i in (1, 2)}
+        game = Game("group-openid", FakeIO(), Settings(player_count=2), players, list(players))
+        game.phase = "manage"
+        for deed in game.deeds.values():
+            deed.owner = "2"
+        first_title, first = wizard_choices(game, "1", {"op": "nav", "step": "asset", "to": "2", "mode": "buy"})
+        self.assertIn("玩家2", first_title)
+        self.assertLessEqual(len(first), 25)
+        next_page = next(choice.data for choice in first if choice.label == "下一页")
+        _, second = wizard_choices(game, "1", next_page)
+        self.assertLessEqual(len(second), 25)
+        self.assertTrue(any(choice.label == "上一页" for choice in second))
+        shown = {choice.data["tile"] for choice in first + second if choice.data.get("step") == "price"}
+        self.assertEqual(shown, set(game.deeds))
+
     async def test_onebot_cq_fallback_keeps_real_mentions(self):
         class Bot:
             def __init__(self):

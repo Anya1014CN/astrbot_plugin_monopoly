@@ -1,4 +1,4 @@
-"""AstrBot command entry points for the OneBot v11 Monopoly game."""
+"""AstrBot command and QQ official button entry points."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import astrbot.api.star as star
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.core.config.astrbot_config import AstrBotConfig
 
+from .buttons import Choice, wizard_choices
 from .engine import GameManager, Settings, allowed, trade_help
 from .onebot import OneBotIO, command_parts, mentioned_user
 
@@ -27,6 +28,15 @@ class MonopolyPlugin(star.Star):
         return allowed(str(event.get_sender_id()),
                        self.config.get(f"{prefix}_whitelist", []),
                        self.config.get(f"{prefix}_blacklist", []))
+
+    @staticmethod
+    def _official(event: AstrMessageEvent) -> bool:
+        return event.get_platform_name() in {"qq_official", "qq_official_webhook"}
+
+    @staticmethod
+    def _sender_name(event: AstrMessageEvent) -> str | None:
+        name = event.get_sender_name()
+        return name.strip() if isinstance(name, str) and name.strip() else None
 
     @staticmethod
     def _help() -> str:
@@ -56,29 +66,39 @@ class MonopolyPlugin(star.Star):
             yield event.plain_result(result)
 
     async def _dispatch(self, event: AstrMessageEvent) -> str:
-        parts = command_parts(event.message_obj.message, event.get_message_str())
+        official = self._official(event)
+        if official:
+            from .qqofficial import official_command_parts
+            parts, mentions = official_command_parts(event)
+        else:
+            parts = command_parts(event.message_obj.message, event.get_message_str())
+            mentions = []
         if not parts:
+            if official and event.get_group_id():
+                from .qqofficial import QQOfficialIO
+                await QQOfficialIO(self.context, event.unified_msg_origin,
+                                   str(event.get_group_id())).send_entry(self._help())
+                return ""
             return self._help()
         command, *args = parts
         if command == "帮助":
+            if official and event.get_group_id() and not (args and args[0] == "交易"):
+                from .qqofficial import QQOfficialIO
+                await QQOfficialIO(self.context, event.unified_msg_origin,
+                                   str(event.get_group_id())).send_entry(self._help())
+                return ""
             return trade_help() if args and args[0] == "交易" else self._help()
         if not event.get_group_id():
             return "请在 QQ 群聊中使用大富翁指令。"
-        if not hasattr(event, "bot") or not hasattr(event.bot, "call_action"):
-            return "此插件仅支持 OneBot v11。"
+        if not official and (not hasattr(event, "bot") or not hasattr(event.bot, "call_action")):
+            return "此插件仅支持 OneBot v11 或 QQ 官方机器人。"
         group_id = str(event.get_group_id())
         user_id = str(event.get_sender_id())
         if command == "创建":
-            if not self._authorized(event, "create"):
-                return "你没有创建游戏的权限。"
-            try:
-                settings = Settings.from_mapping(self.config)
-            except (ValueError, TypeError) as exc:
-                return f"插件配置无效：{exc}"
-            io = OneBotIO(event.bot, str(event.message_obj.self_id), group_id)
-            return await self.manager.create(group_id, user_id, io, settings)
+            return await self._create_game(event)
         if command == "加入":
-            return await self.manager.join(group_id, user_id)
+            return await self.manager.join(group_id, user_id,
+                                           display_name=self._sender_name(event) if official else None)
         if command == "退出":
             return await self.manager.leave(group_id, user_id)
         if command == "开始":
@@ -95,5 +115,110 @@ class MonopolyPlugin(star.Star):
                    "抵押", "赎回", "交易", "接受", "拒绝", "结束回合"}
         if command not in actions:
             return f"未知指令：{command}。\n{self._help()}"
-        target = mentioned_user(event.message_obj.message, str(event.message_obj.self_id))
+        if official:
+            game = self.manager.games.get(group_id)
+            eligible = [user for user in mentions if game and user in game.active() and user != user_id]
+            target = eligible[0] if len(eligible) == 1 else None
+        else:
+            target = mentioned_user(event.message_obj.message, str(event.message_obj.self_id))
         return await self.manager.action(group_id, user_id, command, args, target)
+
+    async def _create_game(self, event: AstrMessageEvent) -> str:
+        if not self._authorized(event, "create"):
+            return "你没有创建游戏的权限。"
+        try:
+            settings = Settings.from_mapping(self.config)
+        except (ValueError, TypeError) as exc:
+            return f"插件配置无效：{exc}"
+        group_id = str(event.get_group_id())
+        user_id = str(event.get_sender_id())
+        official = self._official(event)
+        if official:
+            from .qqofficial import QQOfficialIO
+            io = QQOfficialIO(self.context, event.unified_msg_origin, group_id)
+            io.remember_name(user_id, self._sender_name(event))
+        else:
+            io = OneBotIO(event.bot, str(event.message_obj.self_id), group_id)
+        return await self.manager.create(group_id, user_id, io, settings,
+                                         display_name=self._sender_name(event) if official else None)
+
+    @filter.button_action()
+    async def monopoly_button(self, event: AstrMessageEvent):
+        interaction = event.get_button_interaction()
+        if interaction is None or not interaction.action_id.startswith("monopoly:"):
+            return
+        event.stop_event()
+        try:
+            result = await self._dispatch_button(event, interaction.data)
+            if event.get_group_id() and await self.manager.take_send_failure(str(event.get_group_id())):
+                notice = "群消息发送失败，本群对局仍保留。请使用 /大富翁 状态 查询。"
+                result = f"{result}\n{notice}" if result else notice
+        except Exception:
+            LOG.exception("Monopoly button failed")
+            result = "按钮操作失败，对局状态已保留。请使用 /大富翁 状态 查询。"
+        if result:
+            yield event.plain_result(result)
+
+    async def _dispatch_button(self, event: AstrMessageEvent, data: object) -> str:
+        if not self._official(event) or not event.get_group_id() or not isinstance(data, dict):
+            return "此按钮只适用于 QQ 官方机器人群聊。"
+        group_id = str(event.get_group_id())
+        user_id = str(event.get_sender_id())
+        if data.get("op") == "create":
+            if data.get("g") != group_id:
+                return "这枚按钮来自其他群，请在本群重新打开游戏菜单。"
+            return await self._create_game(event)
+        game = self.manager.games.get(group_id)
+        if data.get("g") != group_id or not game or data.get("n") != game.game_id:
+            return "这枚按钮属于已结束的对局，请查看最新游戏消息。"
+        operation = data.get("op")
+        if operation == "query":
+            if data.get("cmd") == "地图":
+                return await self.manager.map(group_id)
+            if data.get("cmd") == "状态":
+                return await self.manager.status(group_id)
+            return "无效的查询按钮。"
+        if data.get("t") != game.phase_token:
+            return "游戏已经进入下一阶段，请使用最新消息中的按钮。"
+        if operation == "join":
+            return await self.manager.join(group_id, user_id, self._sender_name(event))
+        if operation == "leave":
+            return await self.manager.leave(group_id, user_id)
+        if operation == "start":
+            return await self.manager.start(group_id, user_id)
+        if operation in {"confirm_end", "end"}:
+            if not self._authorized(event, "end"):
+                return "你没有结束游戏的权限。"
+            if operation == "end":
+                return await self.manager.end(group_id)
+            await game.io.send_options("确定要结束本群大富翁吗？", [
+                Choice("确认结束", {"op": "end"}, "danger"),
+                Choice("继续游戏", {"op": "cancel"}),
+            ])
+            return ""
+        if operation == "cancel":
+            return "已取消结束操作。"
+        if operation == "command":
+            command = data.get("cmd")
+            args = data.get("args", [])
+            target = data.get("to")
+            if not isinstance(command, str) or not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+                return "按钮内容无效，请使用最新消息中的按钮。"
+            if target is not None and not isinstance(target, str):
+                return "按钮内容无效，请使用最新消息中的按钮。"
+            return await self.manager.action(group_id, user_id, command, args, target)
+        if operation == "nav":
+            async with self.manager.lock:
+                if self.manager.games.get(group_id) is not game or game.phase != "manage":
+                    return "经营阶段已经结束，请使用最新消息中的按钮。"
+                if user_id != game.current_id or game.players[user_id].bankrupt:
+                    return "只有当前玩家可以选择经营操作。"
+                try:
+                    title, choices = wizard_choices(game, user_id, data)
+                except ValueError as exc:
+                    return str(exc)
+                self.manager._touch(game)
+                self.manager._phase(game, "manage", game.settings.choice_seconds)
+                await game.io.send_options(title, choices)
+            return ""
+        return "未知按钮，请使用最新消息中的按钮。"

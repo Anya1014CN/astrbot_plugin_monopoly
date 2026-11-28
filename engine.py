@@ -6,6 +6,7 @@ import asyncio
 import logging
 import math
 import random
+import secrets
 import time
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -16,7 +17,7 @@ LOG = logging.getLogger(__name__)
 
 
 class GameIO(Protocol):
-    async def group(self, message: str | list[dict[str, Any]]) -> None: ...
+    async def group(self, message: str | list[dict[str, Any]], *, menu: str | None = None) -> None: ...
     async def image(self, data: bytes) -> None: ...
     async def send_images(self, *data: bytes) -> None: ...
     async def member_name(self, user_id: str) -> str: ...
@@ -52,6 +53,7 @@ def player_message(*parts: str | Player) -> list[dict[str, Any]]:
 class Settings:
     player_count: int = 4
     roll_delay_seconds: int = 2
+    jail_roll_delay_seconds: int = 15
     choice_seconds: int = 60
     auction_seconds: int = 30
     inactivity_minutes: int = 60
@@ -62,7 +64,7 @@ class Settings:
         settings = cls(**data)
         if not 2 <= settings.player_count <= 6:
             raise ValueError("满员人数须为 2–6")
-        if min(settings.roll_delay_seconds, settings.choice_seconds,
+        if min(settings.roll_delay_seconds, settings.jail_roll_delay_seconds, settings.choice_seconds,
                settings.auction_seconds, settings.inactivity_minutes) < 1:
             raise ValueError("超时时长须大于 0")
         return settings
@@ -115,6 +117,7 @@ class Game:
     players: dict[str, Player]
     order: list[str]
     host_id: str = ""
+    game_id: str = field(default_factory=lambda: secrets.token_hex(6))
     phase: str = "lobby"
     round_no: int = 0
     turn_index: int = 0
@@ -129,7 +132,7 @@ class Game:
     })
     last_activity: float = field(default_factory=time.monotonic)
     send_failed: bool = False
-    queued_messages: list[str | list[dict[str, Any]]] | None = None
+    queued_messages: list[tuple[str | list[dict[str, Any]], str | None]] | None = None
     phase_token: int = 0
     phase_task: asyncio.Task[None] | None = None
     idle_task: asyncio.Task[None] | None = None
@@ -184,26 +187,26 @@ class GameManager:
             for game in list(self.games.values()):
                 self._close(game)
 
-    async def _send_now(self, game: Game, message: str | list[dict[str, Any]]) -> bool:
+    async def _send_now(self, game: Game, message: str | list[dict[str, Any]], menu: str | None = None) -> bool:
         try:
-            await game.io.group(message)
+            await game.io.group(message, menu=menu)
             return True
         except Exception:
             game.send_failed = True
             LOG.exception("Monopoly group message failed; preserved game %s", game.group_id)
             return False
 
-    async def _say(self, game: Game, message: str | list[dict[str, Any]]) -> bool:
+    async def _say(self, game: Game, message: str | list[dict[str, Any]], menu: str | None = None) -> bool:
         if game.queued_messages is not None:
-            game.queued_messages.append(message)
+            game.queued_messages.append((message, menu))
             return True
-        return await self._send_now(game, message)
+        return await self._send_now(game, message, menu)
 
     async def _flush_messages(self, game: Game) -> None:
         messages = game.queued_messages or []
         game.queued_messages = None
-        for message in messages:
-            await self._send_now(game, message)
+        for message, menu in messages:
+            await self._send_now(game, message, menu)
 
     async def take_send_failure(self, group_id: str) -> bool:
         async with self.lock:
@@ -249,6 +252,10 @@ class GameManager:
             await game.io.send_images(board, status)
             return True
         except Exception:
+            if getattr(game.io, "separate_images", False):
+                LOG.exception("Monopoly QQ official state image failed")
+                await self._say(game, "地图或玩家状态图发送失败，请使用 /大富翁 状态 查询。")
+                return False
             LOG.exception("Monopoly state images failed; retrying separately")
             sent = await self._image(game, board)
             sent = await self._image(game, status) and sent
@@ -330,35 +337,46 @@ class GameManager:
             await self._say(game, at_message(game.current_id, "管理操作等待超时，自动结束本回合。"))
             await self._next_turn(game)
 
-    async def create(self, group_id: str, user_id: str, io: GameIO, settings: Settings) -> str:
+    async def create(self, group_id: str, user_id: str, io: GameIO, settings: Settings,
+                     display_name: str | None = None) -> str:
         async with self.lock:
             if group_id in self.games:
                 return "本群已有大富翁游戏，请先结束或重置。"
-            try:
-                name = await io.member_name(user_id)
-            except Exception:
-                name = f"QQ {user_id}"
+            if display_name:
+                name = display_name
+            else:
+                try:
+                    name = await io.member_name(user_id)
+                except Exception:
+                    name = f"QQ {user_id}"
             game = Game(group_id, io, settings, {user_id: Player(user_id, name)}, [user_id], host_id=user_id)
+            bind_game = getattr(io, "bind_game", None)
+            if callable(bind_game):
+                bind_game(game)
             self.games[group_id] = game
             self._touch(game)
-            await self._say(game, self._lobby_message(game, "大富翁房间已创建，等待报名。"))
+            await self._say(game, self._lobby_message(game, "大富翁房间已创建，等待报名。"), menu="lobby")
             return ""
 
-    async def join(self, group_id: str, user_id: str) -> str:
+    async def join(self, group_id: str, user_id: str, display_name: str | None = None) -> str:
         async with self.lock:
             game = self.games.get(group_id)
             if not game or game.phase != "lobby":
                 return "本群没有可加入的报名局。"
             if user_id in game.players:
                 return "你已经报名。"
-            try:
-                name = await game.io.member_name(user_id)
-            except Exception:
-                name = f"QQ {user_id}"
+            if display_name:
+                name = display_name
+            else:
+                try:
+                    name = await game.io.member_name(user_id)
+                except Exception:
+                    name = f"QQ {user_id}"
             game.players[user_id] = Player(user_id, name)
             game.order.append(user_id)
             self._touch(game)
-            await self._say(game, self._lobby_message(game, "加入成功。"))
+            await self._say(game, self._lobby_message(game, "加入成功。"),
+                            menu="lobby" if len(game.players) < game.settings.player_count else None)
             if len(game.players) == game.settings.player_count:
                 await self._start(game)
             return ""
@@ -379,7 +397,7 @@ class GameManager:
                 game.host_id = game.order[0]
             self._touch(game)
             await self._say(game, player_message(player, " 已退出。\n") +
-                            self._lobby_message(game, "当前报名。"))
+                            self._lobby_message(game, "当前报名。"), menu="lobby")
             return ""
 
     async def start(self, group_id: str, user_id: str) -> str:
@@ -450,11 +468,12 @@ class GameManager:
         await self._prompt_roll(game)
 
     async def _prompt_roll(self, game: Game) -> None:
-        self._phase(game, "roll", game.settings.roll_delay_seconds)
         player = game.players[game.current_id]
-        suffix = (f"轮到你，{game.settings.roll_delay_seconds} 秒后自动掷骰。"
+        delay = game.settings.jail_roll_delay_seconds if player.jailed else game.settings.roll_delay_seconds
+        self._phase(game, "roll", delay)
+        suffix = (f"轮到你，{delay} 秒后自动掷骰。"
                   + ("监狱中可先发送 /大富翁 保释。" if player.jailed else ""))
-        await self._say(game, at_message(player.user_id, suffix))
+        await self._say(game, at_message(player.user_id, suffix), menu="roll")
 
     async def action(self, group_id: str, user_id: str, command: str, args: list[str], target: str | None = None) -> str:
         async with self.lock:
@@ -487,7 +506,8 @@ class GameManager:
         if user_id != game.current_id:
             return "尚未轮到你。"
         if command == "掷骰" and game.phase == "roll":
-            return f"骰子会在提示后的 {game.settings.roll_delay_seconds} 秒自动掷出，无需发送指令。"
+            delay = game.settings.jail_roll_delay_seconds if game.players[user_id].jailed else game.settings.roll_delay_seconds
+            return f"骰子会在提示后的 {delay} 秒自动掷出，无需发送指令。"
         if command == "保释" and game.phase == "roll":
             return await self._bail(game)
         if command in {"购买", "放弃"} and game.phase == "buy":
@@ -510,7 +530,9 @@ class GameManager:
         player.jailed = False
         player.jail_attempts = 0
         self._touch(game)
-        await self._say(game, player_message(player, " 支付 ¥50 保释，轮到你的自动掷骰将照常进行。"))
+        self._phase(game, "roll", game.settings.roll_delay_seconds)
+        await self._say(game, player_message(player,
+            f" 支付 ¥50 保释，{game.settings.roll_delay_seconds} 秒后自动掷骰。"), menu="roll")
         return ""
 
     async def _roll(self, game: Game) -> None:
@@ -563,7 +585,7 @@ class GameManager:
             if deed.owner is None:
                 game.pending_tile = tile.index
                 self._phase(game, "buy", game.settings.choice_seconds)
-                await self._say(game, player_message(player, f" 「{tile.name}」售价 ¥{tile.price}。发送 /大富翁 购买 或 /大富翁 放弃；放弃后竞拍。"))
+                await self._say(game, player_message(player, f" 「{tile.name}」售价 ¥{tile.price}。发送 /大富翁 购买 或 /大富翁 放弃；放弃后竞拍。"), menu="buy")
                 return
             if deed.owner != player.user_id and not deed.mortgaged:
                 rent = self._rent(game, tile, dice_total)
@@ -670,7 +692,8 @@ class GameManager:
         self._phase(game, "auction", game.settings.auction_seconds)
         tile = BOARD[game.pending_tile]
         await self._say(game, f"{tile.name} 开始竞拍。所有在场玩家可发送 /大富翁 出价 100（示例金额），"
-                        f"或 /大富翁 弃拍。最低 ¥10，每次至少加 ¥10；{game.settings.auction_seconds} 秒后结算。")
+                        f"或 /大富翁 弃拍。最低 ¥10，每次至少加 ¥10；{game.settings.auction_seconds} 秒后结算。",
+                        menu="auction")
 
     async def _bid(self, game: Game, user_id: str, args: list[str]) -> str:
         if game.phase != "auction":
@@ -685,7 +708,7 @@ class GameManager:
             return f"本次出价至少 ¥{minimum}，且不能超过当前现金。"
         game.bids[user_id] = amount
         self._touch(game)
-        await self._say(game, player_message(game.players[user_id], f" 出价 ¥{amount}。"))
+        await self._say(game, player_message(game.players[user_id], f" 出价 ¥{amount}。"), menu="auction")
         return ""
 
     async def _withdraw(self, game: Game, user_id: str) -> str:
@@ -726,7 +749,7 @@ class GameManager:
             "卖房：/大富翁 卖房 01；抵押：/大富翁 抵押 01；赎回：/大富翁 赎回 01\n"
             "买别人的地：/大富翁 交易 @对方 买 01 100（对方须拥有 01 号地）\n"
             "其他交易写法：/大富翁 帮助 交易\n"
-            "不再操作：/大富翁 结束回合"))
+            "不再操作：/大富翁 结束回合"), menu="manage")
 
     async def _manage_action(self, game: Game, user_id: str, command: str, args: list[str], target: str | None) -> str:
         if command == "结束回合":
@@ -786,7 +809,7 @@ class GameManager:
             message = f" 赎回 {tile.name}，支付 ¥{cost}。"
         self._touch(game)
         self._phase(game, "manage", game.settings.choice_seconds)
-        await self._say(game, player_message(player, message))
+        await self._say(game, player_message(player, message), menu="manage")
         return ""
 
     @staticmethod
@@ -869,7 +892,7 @@ class GameManager:
         await self._say(game, player_message(
             game.players[target], "，请确认 ", game.players[user_id], " 的交易提案：\n",
             f"你获得：{offered}\n你交出：{requested}\n",
-            "同意发送 /大富翁 接受；不同意发送 /大富翁 拒绝。"))
+            "同意发送 /大富翁 接受；不同意发送 /大富翁 拒绝。"), menu="trade_confirm")
         return ""
 
     @staticmethod
