@@ -309,13 +309,13 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_group_message_failure_preserves_game(self):
         class BrokenIO(FakeIO):
-            async def group(self, message):
+            async def group(self, message, *, menu=None):
                 raise RuntimeError("send failed")
 
         await self.manager.create("300", "1", BrokenIO(), self.settings)
         self.assertIn("300", self.manager.games)
         self.assertEqual(self.manager.games["300"].phase, "lobby")
-        self.assertTrue(await self.manager.take_send_failure("300"))
+        self.assertIn("send failed", await self.manager.take_send_failure("300"))
         self.assertFalse(await self.manager.take_send_failure("300"))
 
     async def test_lobby_list_is_one_mention_per_line_and_waits_for_full_room(self):

@@ -10,6 +10,7 @@ from astrbot.core.config.astrbot_config import AstrBotConfig
 
 from .buttons import Choice, wizard_choices
 from .engine import GameManager, Settings, allowed, trade_help
+from .errors import describe_error
 from .onebot import OneBotIO, command_parts, mentioned_user
 
 LOG = logging.getLogger(__name__)
@@ -38,6 +39,12 @@ class MonopolyPlugin(star.Star):
         name = event.get_sender_name()
         return name.strip() if isinstance(name, str) and name.strip() else None
 
+    def _bind_official_event(self, event: AstrMessageEvent) -> None:
+        if self._official(event) and event.get_group_id():
+            game = self.manager.games.get(str(event.get_group_id()))
+            if game and hasattr(game.io, "bind_event"):
+                game.io.bind_event(event)
+
     @staticmethod
     def _help() -> str:
         return (
@@ -55,27 +62,26 @@ class MonopolyPlugin(star.Star):
     async def monopoly(self, event: AstrMessageEvent):
         event.stop_event()
         try:
+            self._bind_official_event(event)
             if self._official(event) and event.get_group_id():
-                from .qqofficial import entry_components, official_command_parts
+                from .qqofficial import QQOfficialIO, official_command_parts
                 parts, _ = official_command_parts(event)
                 if not parts or parts == ["帮助"]:
-                    try:
-                        yield event.chain_result(entry_components(self._help(), str(event.get_group_id())))
-                    except Exception:
-                        LOG.exception("Monopoly entry button unavailable; replying with text")
-                        yield event.plain_result(self._help())
+                    await QQOfficialIO(event, str(event.get_group_id())).send_entry(self._help())
                     return
             result = await self._dispatch(event)
-            if event.get_group_id() and await self.manager.take_send_failure(str(event.get_group_id())):
-                notice = "群消息发送失败，但本群对局仍保留。可用 /大富翁 状态 查看进度。"
+            failure = (await self.manager.take_send_failure(str(event.get_group_id()))
+                       if event.get_group_id() else None)
+            if failure:
+                notice = f"群消息发送失败：{failure}。本群对局仍保留。"
                 result = f"{result}\n{notice}" if result else notice
-        except Exception:
+        except Exception as exc:
             LOG.exception("Monopoly command failed")
             group_id = event.get_group_id()
             if group_id and str(group_id) in self.manager.games:
-                result = "大富翁操作失败；本群对局状态已保留，请用 /大富翁 状态 查看。"
+                result = f"大富翁操作失败：{describe_error(exc)}。本群对局状态已保留。"
             else:
-                result = "大富翁操作失败，本群尚未创建游戏。请用 /大富翁 创建 重试。"
+                result = f"大富翁操作失败：{describe_error(exc)}。本群尚未创建游戏。"
         if result:
             yield event.plain_result(result)
 
@@ -139,7 +145,7 @@ class MonopolyPlugin(star.Star):
         official = self._official(event)
         if official:
             from .qqofficial import QQOfficialIO
-            io = QQOfficialIO(self.context, event.unified_msg_origin, group_id)
+            io = QQOfficialIO(event, group_id)
             io.remember_name(user_id, self._sender_name(event))
         else:
             io = OneBotIO(event.bot, str(event.message_obj.self_id), group_id)
@@ -153,13 +159,16 @@ class MonopolyPlugin(star.Star):
             return
         event.stop_event()
         try:
+            self._bind_official_event(event)
             result = await self._dispatch_button(event, interaction.data)
-            if event.get_group_id() and await self.manager.take_send_failure(str(event.get_group_id())):
-                notice = "群消息发送失败，本群对局仍保留。请使用 /大富翁 状态 查询。"
+            failure = (await self.manager.take_send_failure(str(event.get_group_id()))
+                       if event.get_group_id() else None)
+            if failure:
+                notice = f"群消息发送失败：{failure}。本群对局仍保留。"
                 result = f"{result}\n{notice}" if result else notice
-        except Exception:
+        except Exception as exc:
             LOG.exception("Monopoly button failed")
-            result = "按钮操作失败，对局状态已保留。请使用 /大富翁 状态 查询。"
+            result = f"按钮操作失败：{describe_error(exc)}。对局状态已保留。"
         if result:
             yield event.plain_result(result)
 

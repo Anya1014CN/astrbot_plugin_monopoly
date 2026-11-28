@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from .board import BOARD, Tile, color_group
+from .errors import describe_error
 
 LOG = logging.getLogger(__name__)
 
@@ -131,7 +132,7 @@ class Game:
         tile.index: Deed() for tile in BOARD if tile.purchasable
     })
     last_activity: float = field(default_factory=time.monotonic)
-    send_failed: bool = False
+    send_failed: str | None = None
     queued_messages: list[tuple[str | list[dict[str, Any]], str | None]] | None = None
     phase_token: int = 0
     phase_task: asyncio.Task[None] | None = None
@@ -191,8 +192,8 @@ class GameManager:
         try:
             await game.io.group(message, menu=menu)
             return True
-        except Exception:
-            game.send_failed = True
+        except Exception as exc:
+            game.send_failed = describe_error(exc)
             LOG.exception("Monopoly group message failed; preserved game %s", game.group_id)
             return False
 
@@ -208,13 +209,13 @@ class GameManager:
         for message, menu in messages:
             await self._send_now(game, message, menu)
 
-    async def take_send_failure(self, group_id: str) -> bool:
+    async def take_send_failure(self, group_id: str) -> str | None:
         async with self.lock:
             game = self.games.get(group_id)
             if not game:
-                return False
+                return None
             failed = game.send_failed
-            game.send_failed = False
+            game.send_failed = None
             return failed
 
     @staticmethod
@@ -244,23 +245,23 @@ class GameManager:
         try:
             board = game.io.render_board(game)
             status = game.io.render_status(game)
-        except Exception:
+        except Exception as exc:
             LOG.exception("Monopoly state rendering failed")
-            await self._say(game, "地图或玩家状态图生成失败，请使用 /大富翁 状态 查询。")
+            await self._say(game, f"地图或玩家状态图生成失败：{describe_error(exc)}")
             return False
         try:
             await game.io.send_images(board, status)
             return True
-        except Exception:
+        except Exception as exc:
             if getattr(game.io, "separate_images", False):
                 LOG.exception("Monopoly QQ official state image failed")
-                await self._say(game, "地图或玩家状态图发送失败，请使用 /大富翁 状态 查询。")
+                await self._say(game, f"地图或玩家状态图发送失败：{describe_error(exc)}")
                 return False
             LOG.exception("Monopoly state images failed; retrying separately")
             sent = await self._image(game, board)
             sent = await self._image(game, status) and sent
             if not sent:
-                await self._say(game, "地图或玩家状态图发送失败，请使用 /大富翁 状态 查询。")
+                await self._say(game, f"地图或玩家状态图发送失败：{describe_error(exc)}")
             return sent
 
     async def _event_image(self, game: Game, title: str, description: str) -> None:

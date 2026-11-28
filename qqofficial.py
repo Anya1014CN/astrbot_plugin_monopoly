@@ -2,18 +2,19 @@
 
 from __future__ import annotations
 
-import logging
+import random
 import re
 from typing import Any
 
 from astrbot.api.event import MessageChain
 import astrbot.api.message_components as Comp
+from astrbot.core.platform.sources.qqofficial.qqofficial_message_event import QQOfficialMessageEvent
+from botpy.types.message import MarkdownPayload
 
 from . import render
 from .buttons import Choice, menu_choices
 from .onebot import command_parts
 
-LOG = logging.getLogger(__name__)
 BUTTON_PREFIX = "monopoly:"
 MENTION = re.compile(r'<qqbot-at-user\s+id="([^"]+)"\s*/?>')
 
@@ -41,12 +42,14 @@ def official_command_parts(event: Any) -> tuple[list[str], list[str]]:
 class QQOfficialIO:
     separate_images = True
 
-    def __init__(self, context: Any, origin: str, group_id: str) -> None:
-        self.context = context
-        self.origin = origin
+    def __init__(self, event: Any, group_id: str) -> None:
+        self.event = event
         self.group_id = group_id
         self.game: Any = None
         self.names: dict[str, str] = {}
+
+    def bind_event(self, event: Any) -> None:
+        self.event = event
 
     def bind_game(self, game: Any) -> None:
         self.game = game
@@ -54,6 +57,25 @@ class QQOfficialIO:
     def remember_name(self, user_id: str, name: str | None) -> None:
         if name and name.strip():
             self.names[user_id] = name.strip()
+
+    async def send_entry(self, text: str) -> None:
+        await self._send_markdown(entry_components(text, self.group_id))
+
+    async def _send_markdown(self, components: list[Any]) -> None:
+        chain = MessageChain(chain=components, use_markdown_=True)
+        content, *_ = await QQOfficialMessageEvent._parse_to_qqofficial(chain)
+        if not content:
+            raise ValueError("QQ 官方 Markdown 消息内容不能为空")
+        keyboard = QQOfficialMessageEvent._parse_keyboard(chain)
+        payload: dict[str, Any] = {
+            "group_openid": self.group_id,
+            "msg_type": 2,
+            "markdown": MarkdownPayload(content=content),
+            "msg_seq": random.randint(1, 10000),
+        }
+        if keyboard:
+            payload["keyboard"] = keyboard
+        await self.event.bot.api.post_group_message(**payload)
 
     async def member_name(self, user_id: str) -> str:
         return self.names.get(user_id, f"玩家{user_id[-6:]}")
@@ -100,30 +122,17 @@ class QQOfficialIO:
     async def group(self, message: str | list[dict[str, Any]], *, menu: str | None = None) -> None:
         components = self._components(message)
         rows = self._rows(self.game, menu_choices(self.game, menu)) if menu and self.game else []
-        try:
-            await self.context.send_message(self.origin, MessageChain(chain=components + rows))
-        except Exception:
-            if not rows:
-                raise
-            LOG.exception("QQ official keyboard failed; retrying prompt as text")
-            await self.context.send_message(self.origin, MessageChain(chain=components))
+        await self._send_markdown(components + rows)
 
     async def send_options(self, title: str, choices: list[Choice]) -> None:
         if not self.game:
             raise RuntimeError("QQ official game is not bound")
         components = [Comp.Plain(title)]
         rows = self._rows(self.game, choices)
-        try:
-            await self.context.send_message(self.origin, MessageChain(chain=components + rows))
-        except Exception:
-            LOG.exception("QQ official option menu failed")
-            await self.context.send_message(
-                self.origin,
-                MessageChain(chain=[Comp.Plain("按钮发送失败，请使用 /大富翁 帮助 查看文字指令。")]),
-            )
+        await self._send_markdown(components + rows)
 
     async def image(self, data: bytes) -> None:
-        await self.context.send_message(self.origin, MessageChain(chain=[Comp.Image.fromBytes(data)]))
+        await self.event.send(MessageChain(chain=[Comp.Image.fromBytes(data)]))
 
     async def send_images(self, *data: bytes) -> None:
         for item in data:

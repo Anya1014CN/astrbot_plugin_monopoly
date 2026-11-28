@@ -32,6 +32,7 @@ def _astrbot_stubs():
     @dataclass
     class MessageChain:
         chain: list
+        use_markdown_: bool | None = None
 
     @dataclass
     class Plain:
@@ -74,6 +75,42 @@ def _astrbot_stubs():
         buttons: list
         action_timeout: float | None = None
 
+    class QQOfficialMessageEvent:
+        last_chain = None
+
+        @classmethod
+        async def _parse_to_qqofficial(cls, chain):
+            cls.last_chain = chain
+            content = "".join(
+                component.text if isinstance(component, Plain)
+                else f'<qqbot-at-user id="{component.qq}" />' if isinstance(component, At)
+                else ""
+                for component in chain.chain
+            )
+            return content, None, None, None, None, None, None
+
+        @staticmethod
+        def _parse_keyboard(chain):
+            rows = [component for component in chain.chain if isinstance(component, ActionRow)]
+            if not rows:
+                return None
+            return {"content": {"rows": [
+                {"buttons": [{"id": button.id, "label": button.label,
+                              "data": button.action.data} for button in row.buttons]}
+                for row in rows
+            ]}}
+
+    @dataclass
+    class MarkdownPayload:
+        content: str
+
+    qq_event = types.ModuleType("astrbot.core.platform.sources.qqofficial.qqofficial_message_event")
+    qq_event.QQOfficialMessageEvent = QQOfficialMessageEvent
+    botpy = types.ModuleType("botpy")
+    botpy_types = types.ModuleType("botpy.types")
+    botpy_message = types.ModuleType("botpy.types.message")
+    botpy_message.MarkdownPayload = MarkdownPayload
+
     star.Star = Star
     star.Context = object
     event.AstrMessageEvent = object
@@ -94,6 +131,13 @@ def _astrbot_stubs():
         "astrbot.core": types.ModuleType("astrbot.core"),
         "astrbot.core.config": types.ModuleType("astrbot.core.config"),
         "astrbot.core.config.astrbot_config": config,
+        "astrbot.core.platform": types.ModuleType("astrbot.core.platform"),
+        "astrbot.core.platform.sources": types.ModuleType("astrbot.core.platform.sources"),
+        "astrbot.core.platform.sources.qqofficial": types.ModuleType("astrbot.core.platform.sources.qqofficial"),
+        "astrbot.core.platform.sources.qqofficial.qqofficial_message_event": qq_event,
+        "botpy": botpy,
+        "botpy.types": botpy_types,
+        "botpy.types.message": botpy_message,
     }
 
 
@@ -141,11 +185,15 @@ class Event:
 
 
 class OfficialContext:
+    current = None
+
     def __init__(self):
         self.sent = []
+        self.payloads = []
+        OfficialContext.current = self
 
     async def send_message(self, origin, chain):
-        self.sent.append((origin, chain))
+        raise AssertionError("QQ official must send through the event bot")
 
 
 class OfficialEvent(Event):
@@ -154,6 +202,8 @@ class OfficialEvent(Event):
         self.message_obj.raw_message = types.SimpleNamespace(content=text)
         self._interaction = interaction
         self.unified_msg_origin = "qq_official:GroupMessage:group-openid"
+        self.context = OfficialContext.current
+        self.bot.api = types.SimpleNamespace(post_group_message=self._post_group_message)
 
     def get_group_id(self):
         return "group-openid"
@@ -163,6 +213,14 @@ class OfficialEvent(Event):
 
     def get_button_interaction(self):
         return self._interaction
+
+    async def _post_group_message(self, **payload):
+        self.context.payloads.append(payload)
+        parser = sys.modules["astrbot.core.platform.sources.qqofficial.qqofficial_message_event"].QQOfficialMessageEvent
+        self.context.sent.append((payload["group_openid"], parser.last_chain))
+
+    async def send(self, chain):
+        self.context.sent.append(("group-openid", chain))
 
 
 class EntryTests(unittest.IsolatedAsyncioTestCase):
@@ -176,11 +234,13 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
             try:
                 opened = OfficialEvent("/大富翁")
                 replies = [item async for item in plugin.monopoly(opened)]
-                self.assertEqual(len(replies), 1)
+                self.assertEqual(replies, [])
                 self.assertTrue(opened.stopped)
                 self.assertEqual(plugin.manager.games, {})
-                self.assertEqual(context.sent, [])
-                row = next(component for component in replies[0].chain
+                self.assertEqual(context.payloads[0]["msg_type"], 2)
+                self.assertEqual(context.payloads[0]["markdown"].content, plugin._help())
+                self.assertIn("keyboard", context.payloads[0])
+                row = next(component for component in context.sent[-1][1].chain
                            if hasattr(component, "buttons"))
                 create = row.buttons[0]
                 self.assertEqual(create.label, "创建游戏")
@@ -193,7 +253,7 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                 for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):
                     sys.modules.pop(name, None)
 
-    async def test_qq_official_entry_falls_back_to_text(self):
+    async def test_qq_official_entry_reports_markdown_rejection_without_text_retry(self):
         with patch.dict(sys.modules, _astrbot_stubs()):
             for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):
                 sys.modules.pop(name, None)
@@ -201,15 +261,46 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
             context = OfficialContext()
             plugin = module.MonopolyPlugin(context, {"player_count": 2})
             try:
-                qqofficial = importlib.import_module("astrbot_plugin_monopoly.qqofficial")
-                with patch.object(qqofficial,
-                                  "entry_components", side_effect=RuntimeError("button unavailable")):
-                    replies = [item async for item in plugin.monopoly(OfficialEvent("/大富翁"))]
-                self.assertEqual(replies, [plugin._help()])
+                opened = OfficialEvent("/大富翁")
+
+                async def reject(**payload):
+                    context.payloads.append(payload)
+                    raise RuntimeError("不允许发送原生 markdown")
+
+                opened.bot.api.post_group_message = reject
+                replies = [item async for item in plugin.monopoly(opened)]
+                self.assertEqual(len(context.payloads), 1)
+                self.assertEqual(context.payloads[0]["msg_type"], 2)
+                self.assertIn("不允许发送原生 markdown", replies[0])
                 self.assertEqual(plugin.manager.games, {})
                 self.assertEqual(context.sent, [])
                 status = [item async for item in plugin.monopoly(OfficialEvent("/大富翁 状态"))]
                 self.assertEqual(status, ["本群没有进行中的大富翁游戏。"])
+            finally:
+                await plugin.terminate()
+                for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):
+                    sys.modules.pop(name, None)
+
+    async def test_qq_official_create_send_failure_reports_error_and_preserves_game(self):
+        with patch.dict(sys.modules, _astrbot_stubs()):
+            for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):
+                sys.modules.pop(name, None)
+            module = importlib.import_module("astrbot_plugin_monopoly.main")
+            context = OfficialContext()
+            plugin = module.MonopolyPlugin(context, {"player_count": 2})
+            try:
+                created = OfficialEvent("/大富翁 创建")
+
+                async def reject(**payload):
+                    context.payloads.append(payload)
+                    raise RuntimeError("keyboard denied")
+
+                created.bot.api.post_group_message = reject
+                replies = [item async for item in plugin.monopoly(created)]
+                self.assertEqual(len(context.payloads), 1)
+                self.assertIn("keyboard", context.payloads[0])
+                self.assertIn("RuntimeError: keyboard denied", replies[0])
+                self.assertIn("group-openid", plugin.manager.games)
             finally:
                 await plugin.terminate()
                 for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):
