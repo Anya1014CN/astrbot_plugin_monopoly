@@ -150,7 +150,7 @@ class QQOfficialIO:
         rows = self._rows(self.game, choices)
         await self._send_markdown(components + rows)
 
-    async def image(self, data: bytes) -> None:
+    async def image(self, data: bytes, *, target: str, caption: str = "游戏图片") -> None:
         media = await self.event.upload_group_and_c2c_image(
             base64.b64encode(data).decode("ascii"),
             QQOfficialMessageEvent.IMAGE_FILE_TYPE,
@@ -160,16 +160,17 @@ class QQOfficialIO:
             group_openid=self.group_id,
             msg_type=7,
             media=media,
-            content=None,
+            content=f'<qqbot-at-user id="{target}" /> {caption}',
             msg_seq=random.randint(1, 10000),
             **self._reply_reference(),
         )
 
-    async def send_images(self, *data: bytes) -> None:
+    async def send_images(self, *data: bytes, target: str) -> None:
         errors: list[Exception] = []
-        for item in data:
+        for index, item in enumerate(data):
             try:
-                await self.image(item)
+                await self.image(item, target=target,
+                                 caption=("地图" if index == 0 else "玩家状态" if index == 1 else "游戏图片"))
             except Exception as exc:
                 errors.append(exc)
         if errors:

@@ -31,7 +31,9 @@ class FakeIO:
     def __init__(self, *, fail_images=False) -> None:
         self.messages = []
         self.images = []
+        self.image_targets = []
         self.batches = []
+        self.batch_targets = []
         self.events = []
         self.fail_images = fail_images
 
@@ -39,16 +41,18 @@ class FakeIO:
         self.messages.append(message)
         self.events.append("text")
 
-    async def image(self, data):
+    async def image(self, data, *, target):
         if self.fail_images:
             raise RuntimeError("image transport failed")
         self.images.append(data)
+        self.image_targets.append(target)
         self.events.append("image")
 
-    async def send_images(self, *data):
+    async def send_images(self, *data, target):
         if self.fail_images:
             raise RuntimeError("image transport failed")
         self.batches.append(data)
+        self.batch_targets.append(target)
         self.images.extend(data)
         self.events.append("state_images")
 
@@ -304,6 +308,13 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
         await self.manager.end("100")
         self.assertIn("101", self.manager.games)
 
+    async def test_event_image_targets_current_player(self):
+        game = await self.start()
+        await self.manager._event_image(game, "机会", "获得奖金")
+        self.assertEqual(self.io.image_targets[-1], game.current_id)
+        await self.manager.map("100", "2")
+        self.assertEqual(self.io.batch_targets[-1], "2")
+
     async def test_scheduled_roll_and_lobby_inactivity_timeouts(self):
         fast = Settings(player_count=2, roll_delay_seconds=0)
         await self.manager.create("200", "1", self.io, fast)
@@ -420,6 +431,51 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
 
 
 class BoundaryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_build_menu_only_shows_currently_legal_properties(self):
+        from astrbot_plugin_monopoly.engine import Game, Player, building_restriction
+
+        game = Game("g", FakeIO(), Settings(player_count=2),
+                    {"1": Player("1", "玩家一"), "2": Player("2", "玩家二")}, ["1", "2"])
+        game.phase = "manage"
+        data = {"op": "nav", "step": "deeds", "cmd": "建房"}
+
+        game.deeds[1].owner = "1"
+        title, choices = wizard_choices(game, "1", data)
+        self.assertIn("没有可建房", title)
+        self.assertEqual([choice.label for choice in choices], ["返回经营"])
+
+        for index in color_group("coral"):
+            game.deeds[index].owner = "1"
+        game.deeds[5].owner = "1"  # Railroad is owned, but cannot have houses.
+        title, choices = wizard_choices(game, "1", data)
+        self.assertIn("仅显示当前可建造", title)
+        self.assertEqual({int(choice.data["args"][0]) for choice in choices if choice.data.get("cmd") == "建房"},
+                         set(color_group("coral")))
+
+        game.deeds[1].buildings = 1
+        _, choices = wizard_choices(game, "1", data)
+        self.assertEqual({int(choice.data["args"][0]) for choice in choices if choice.data.get("cmd") == "建房"},
+                         set(color_group("coral")) - {1})
+        self.assertEqual(building_restriction(game, "1", 1), "同色地产须均衡建造。")
+
+        game.deeds[3].mortgaged = True
+        title, choices = wizard_choices(game, "1", data)
+        self.assertIn("没有可建房", title)
+        self.assertEqual([choice.label for choice in choices], ["返回经营"])
+
+        game.deeds[3].mortgaged = False
+        game.players["1"].cash = 0
+        title, choices = wizard_choices(game, "1", data)
+        self.assertIn("现金", title)
+        self.assertEqual([choice.label for choice in choices], ["返回经营"])
+
+        game.players["1"].cash = 1500
+        for index in color_group("coral"):
+            game.deeds[index].buildings = 5
+        title, choices = wizard_choices(game, "1", data)
+        self.assertIn("没有可建房", title)
+        self.assertEqual([choice.label for choice in choices], ["返回经营"])
+
     async def test_every_text_line_is_addressed_without_replacing_player_mentions(self):
         parts = addressed_message([
             {"type": "text", "data": {"text": "第一句。\n第二句："}},
@@ -559,11 +615,13 @@ class BoundaryTests(unittest.IsolatedAsyncioTestCase):
         io = OneBotIO(bot, "99", "100")
         self.assertEqual(await io.member_name("2"), "群名片")
         await io.group([{"type": "at", "data": {"qq": "2"}}])
-        await io.image(b"\x89PNG")
-        await io.send_images(b"\x89PNG-A", b"\x89PNG-B")
+        await io.image(b"\x89PNG", target="2")
+        await io.send_images(b"\x89PNG-A", b"\x89PNG-B", target="2")
         self.assertEqual(bot.sent[0]["message"][0]["type"], "at")
-        self.assertTrue(bot.sent[1]["message"][0]["data"]["file"].startswith("base64://"))
-        self.assertEqual([segment["type"] for segment in bot.sent[2]["message"]], ["image", "image"])
+        self.assertEqual(bot.sent[1]["message"][0], {"type": "at", "data": {"qq": "2"}})
+        self.assertTrue(bot.sent[1]["message"][2]["data"]["file"].startswith("base64://"))
+        self.assertEqual([segment["type"] for segment in bot.sent[2]["message"]],
+                         ["at", "text", "image", "image"])
 
     async def test_board_permissions_and_card_render(self):
         self.assertEqual(len(BOARD), 32)

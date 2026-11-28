@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .board import BOARD, color_group
-from .engine import Game
+from .engine import Game, building_restriction
 
 
 @dataclass(frozen=True)
@@ -118,7 +118,7 @@ def wizard_choices(game: Game, user_id: str, data: dict[str, Any]) -> tuple[str,
             raise ValueError("无效的经营操作")
         owned = [(index, deed) for index, deed in game.deeds.items() if deed.owner == user_id]
         if command == "建房":
-            indices = [i for i, deed in owned if BOARD[i].kind == "street" and deed.buildings < 5]
+            indices = [i for i, _ in owned if building_restriction(game, user_id, i) is None]
         elif command == "卖房":
             indices = [i for i, deed in owned if deed.buildings]
         elif command == "抵押":
@@ -126,8 +126,13 @@ def wizard_choices(game: Game, user_id: str, data: dict[str, Any]) -> tuple[str,
         else:
             indices = [i for i, deed in owned if deed.mortgaged]
         choices = [_command(_deed_label(i), command, str(i)) for i in indices]
-        return (f"选择要{command}的地产；不符合规则时机器人会说明原因。",
-                _page(choices, data, Choice("返回经营", {"op": "nav", "step": "root"})))
+        if command == "建房":
+            title = ("选择要建房的地产。这里仅显示当前可建造的地块，点击后会扣除建造费用。"
+                     if choices else
+                     "当前没有可建房的地产。请检查同色组、抵押、均衡建造、酒店上限和现金。")
+        else:
+            title = f"选择要{command}的地产；不符合规则时机器人会说明原因。"
+        return title, _page(choices, data, Choice("返回经营", {"op": "nav", "step": "root"}))
     if step == "target":
         others = [p for p in game.active() if p != user_id]
         return ("选择要交易的玩家",

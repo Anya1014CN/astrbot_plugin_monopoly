@@ -490,6 +490,7 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                     [item async for item in plugin.monopoly(OfficialEvent(text, sender))]
                 game = plugin.manager.games["group-openid"]
                 self.assertEqual(game.phase, "roll")
+                roller_id = game.current_id
                 self.assertEqual(len(context.sent), 2)
                 plugin.manager.rng = type("Dice", (), {"randint": lambda self, a, b: next(self.values),
                                                        "values": iter((1, 2))})()
@@ -506,6 +507,10 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(image_payloads), 2)
                 self.assertTrue(all("markdown" not in payload for payload in image_payloads))
                 self.assertTrue(all("media" in payload for payload in image_payloads))
+                self.assertTrue(all(f'<qqbot-at-user id="{roller_id}" />' in payload["content"]
+                                    for payload in image_payloads))
+                self.assertEqual([payload["content"].split()[-1] for payload in image_payloads],
+                                 ["地图", "玩家状态"])
                 buttons = [component for _, chain in context.sent for component in chain.chain
                            if hasattr(component, "buttons")]
                 self.assertTrue(all(len(row.buttons) <= 2 for row in buttons))
@@ -517,6 +522,8 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                 button_images = [payload for payload in context.payloads
                                  if payload["msg_type"] == 7 and "event_id" in payload]
                 self.assertEqual(len(button_images), 2)
+                self.assertTrue(all(f'<qqbot-at-user id="{game.current_id}" />' in payload["content"]
+                                    for payload in button_images))
             finally:
                 await plugin.terminate()
                 for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):

@@ -19,8 +19,8 @@ LOG = logging.getLogger(__name__)
 
 class GameIO(Protocol):
     async def group(self, message: str | list[dict[str, Any]], *, menu: str | None = None) -> None: ...
-    async def image(self, data: bytes) -> None: ...
-    async def send_images(self, *data: bytes) -> None: ...
+    async def image(self, data: bytes, *, target: str) -> None: ...
+    async def send_images(self, *data: bytes, target: str) -> None: ...
     async def member_name(self, user_id: str) -> str: ...
     def render_board(self, game: "Game") -> bytes: ...
     def render_status(self, game: "Game") -> bytes: ...
@@ -183,6 +183,23 @@ class Game:
         return total
 
 
+def building_restriction(game: Game, user_id: str, index: int) -> str | None:
+    deed = game.deeds.get(index)
+    if deed is None or deed.owner != user_id:
+        return "地块不存在或不属于你。"
+    tile = BOARD[index]
+    group = color_group(tile.color) if tile.kind == "street" else ()
+    if not group or deed.mortgaged or deed.buildings >= 5:
+        return "此地块不能继续建造。"
+    if any(game.deeds[i].owner != user_id or game.deeds[i].mortgaged for i in group):
+        return "必须拥有同色全部未抵押地产才能建造。"
+    if deed.buildings != min(game.deeds[i].buildings for i in group):
+        return "同色地产须均衡建造。"
+    if game.players[user_id].cash < tile.house_cost:
+        return "现金不足。"
+    return None
+
+
 class GameManager:
     def __init__(self, *, rng: random.Random | None = None, clock=time.monotonic) -> None:
         self.games: dict[str, Game] = {}
@@ -274,9 +291,9 @@ class GameManager:
             parts.append("\n发送 /大富翁 加入；至少 2 人后房主可手动开始。")
         return player_message(*parts)
 
-    async def _image(self, game: Game, data: bytes) -> bool:
+    async def _image(self, game: Game, data: bytes, target: str | None = None) -> bool:
         try:
-            await game.io.image(data)
+            await game.io.image(data, target=target or game.current_id)
             return True
         except Exception:
             LOG.exception("Monopoly image failed; text game continues")
@@ -291,7 +308,7 @@ class GameManager:
             await self._say(game, f"地图或玩家状态图生成失败：{describe_error(exc)}", target=target)
             return False
         try:
-            await game.io.send_images(board, status)
+            await game.io.send_images(board, status, target=target or game.current_id)
             return True
         except Exception as exc:
             if getattr(game.io, "separate_images", False):
@@ -299,8 +316,8 @@ class GameManager:
                 await self._say(game, f"地图或玩家状态图发送失败：{describe_error(exc)}", target=target)
                 return False
             LOG.exception("Monopoly state images failed; retrying separately")
-            sent = await self._image(game, board)
-            sent = await self._image(game, status) and sent
+            sent = await self._image(game, board, target)
+            sent = await self._image(game, status, target) and sent
             if not sent:
                 await self._say(game, f"地图或玩家状态图发送失败：{describe_error(exc)}", target=target)
             return sent
@@ -439,7 +456,7 @@ class GameManager:
             if game.phase == "lobby":
                 await self._say(game, self._lobby_message(game, "昵称已更新。"), menu="lobby", target=user_id)
             else:
-                await self._state_images(game)
+                await self._state_images(game, user_id)
                 await self._say(game, player_message(player, f" 的显示名已改为「{name}」。"))
             return ""
 
@@ -559,7 +576,7 @@ class GameManager:
             finally:
                 if (game.phase == "finished" or
                         (self.games.get(group_id) is game and self._material_state(game) != before)):
-                    await self._state_images(game)
+                    await self._state_images(game, user_id)
                 await self._flush_messages(game)
 
     async def _action_locked(self, game: Game, user_id: str, command: str,
@@ -857,14 +874,9 @@ class GameManager:
         player = game.players[user_id]
         group = color_group(tile.color) if tile.kind == "street" else ()
         if command == "建房":
-            if not group or deed.mortgaged or deed.buildings >= 5:
-                return "此地块不能继续建造。"
-            if any(game.deeds[i].owner != user_id or game.deeds[i].mortgaged for i in group):
-                return "必须拥有同色全部未抵押地产才能建造。"
-            if deed.buildings != min(game.deeds[i].buildings for i in group):
-                return "同色地产须均衡建造。"
-            if player.cash < tile.house_cost:
-                return "现金不足。"
+            restriction = building_restriction(game, user_id, index)
+            if restriction:
+                return restriction
             player.cash -= tile.house_cost
             deed.buildings += 1
             detail = "酒店" if deed.buildings == 5 else f"{deed.buildings} 栋房屋"
