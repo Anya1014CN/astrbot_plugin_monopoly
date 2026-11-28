@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import random
 import re
 from typing import Any
@@ -42,6 +43,7 @@ def official_command_parts(event: Any) -> tuple[list[str], list[str]]:
 class QQOfficialIO:
     separate_images = True
     combine_queued_messages = True
+    interactive_buttons = True
 
     def __init__(self, event: Any, group_id: str) -> None:
         self.event = event
@@ -62,6 +64,18 @@ class QQOfficialIO:
     async def send_entry(self, text: str) -> None:
         await self._send_markdown(entry_components(text, self.group_id))
 
+    def _reply_reference(self) -> dict[str, str]:
+        interaction = self.event.get_button_interaction()
+        if interaction is not None:
+            event_id = getattr(self.event.message_obj.raw_message, "event_id", None)
+            if not event_id:
+                raise ValueError("QQ 按钮事件缺少 event_id，无法回复")
+            return {"event_id": event_id}
+        msg_id = getattr(self.event.message_obj, "message_id", None)
+        if not msg_id:
+            raise ValueError("QQ 群消息缺少 msg_id，无法回复")
+        return {"msg_id": msg_id}
+
     async def _send_markdown(self, components: list[Any]) -> None:
         chain = MessageChain(chain=components, use_markdown_=True)
         content, *_ = await QQOfficialMessageEvent._parse_to_qqofficial(chain)
@@ -73,18 +87,8 @@ class QQOfficialIO:
             "msg_type": 2,
             "markdown": MarkdownPayload(content=content),
             "msg_seq": random.randint(1, 10000),
+            **self._reply_reference(),
         }
-        interaction = self.event.get_button_interaction()
-        if interaction is not None:
-            event_id = getattr(self.event.message_obj.raw_message, "event_id", None)
-            if not event_id:
-                raise ValueError("QQ 按钮事件缺少 event_id，无法回复")
-            payload["event_id"] = event_id
-        else:
-            msg_id = getattr(self.event.message_obj, "message_id", None)
-            if not msg_id:
-                raise ValueError("QQ 群消息缺少 msg_id，无法回复")
-            payload["msg_id"] = msg_id
         if keyboard:
             payload["keyboard"] = keyboard
         await self.event.bot.api.post_group_message(**payload)
@@ -117,8 +121,8 @@ class QQOfficialIO:
 
     @staticmethod
     def _rows(game: Any, choices: list[Choice]) -> list[Any]:
-        if len(choices) > 25:
-            raise ValueError("QQ inline keyboard supports at most 25 choices")
+        if len(choices) > 10:
+            raise ValueError("按钮选项过多，请分页显示")
         buttons = []
         for index, choice in enumerate(choices):
             data = {"g": game.group_id, "n": game.game_id, "t": game.phase_token, **choice.data}
@@ -128,8 +132,8 @@ class QQOfficialIO:
                 action=Comp.Button.CallbackAction(data=data),
                 style=Comp.Button.Style(choice.style),
             ))
-        return [Comp.ActionRow(buttons=buttons[i:i + 5], action_timeout=QQOfficialIO._timeout(game))
-                for i in range(0, len(buttons), 5)]
+        return [Comp.ActionRow(buttons=buttons[i:i + 2], action_timeout=QQOfficialIO._timeout(game))
+                for i in range(0, len(buttons), 2)]
 
     async def group(self, message: str | list[dict[str, Any]], *, menu: str | None = None) -> None:
         components = self._components(message)
@@ -144,11 +148,29 @@ class QQOfficialIO:
         await self._send_markdown(components + rows)
 
     async def image(self, data: bytes) -> None:
-        await self.event.send(MessageChain(chain=[Comp.Image.fromBytes(data)]))
+        media = await self.event.upload_group_and_c2c_image(
+            base64.b64encode(data).decode("ascii"),
+            QQOfficialMessageEvent.IMAGE_FILE_TYPE,
+            group_openid=self.group_id,
+        )
+        await self.event.bot.api.post_group_message(
+            group_openid=self.group_id,
+            msg_type=7,
+            media=media,
+            content=None,
+            msg_seq=random.randint(1, 10000),
+            **self._reply_reference(),
+        )
 
     async def send_images(self, *data: bytes) -> None:
+        errors: list[Exception] = []
         for item in data:
-            await self.image(item)
+            try:
+                await self.image(item)
+            except Exception as exc:
+                errors.append(exc)
+        if errors:
+            raise errors[0]
 
     @staticmethod
     def render_board(game: Any) -> bytes:

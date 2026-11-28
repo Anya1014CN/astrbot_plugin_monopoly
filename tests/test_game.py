@@ -432,12 +432,16 @@ class BoundaryTests(unittest.IsolatedAsyncioTestCase):
             deed.owner = "2"
         first_title, first = wizard_choices(game, "1", {"op": "nav", "step": "asset", "to": "2", "mode": "buy"})
         self.assertIn("玩家2", first_title)
-        self.assertLessEqual(len(first), 25)
-        next_page = next(choice.data for choice in first if choice.label == "下一页")
-        _, second = wizard_choices(game, "1", next_page)
-        self.assertLessEqual(len(second), 25)
-        self.assertTrue(any(choice.label == "上一页" for choice in second))
-        shown = {choice.data["tile"] for choice in first + second if choice.data.get("step") == "price"}
+        shown = set()
+        page = {"op": "nav", "step": "asset", "to": "2", "mode": "buy"}
+        while True:
+            _, choices = wizard_choices(game, "1", page)
+            self.assertLessEqual(len(choices), 10)
+            shown.update(choice.data["tile"] for choice in choices if choice.data.get("step") == "price")
+            next_page = next((choice.data for choice in choices if choice.label == "下一页"), None)
+            if next_page is None:
+                break
+            page = next_page
         self.assertEqual(shown, set(game.deeds))
 
     async def test_onebot_cq_fallback_keeps_real_mentions(self):

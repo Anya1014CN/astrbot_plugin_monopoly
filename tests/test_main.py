@@ -77,6 +77,7 @@ def _astrbot_stubs():
 
     class QQOfficialMessageEvent:
         last_chain = None
+        IMAGE_FILE_TYPE = 1
 
         @classmethod
         async def _parse_to_qqofficial(cls, chain):
@@ -218,8 +219,19 @@ class OfficialEvent(Event):
     async def _post_group_message(self, **payload):
         assert ("msg_id" in payload) != ("event_id" in payload)
         self.context.payloads.append(payload)
-        parser = sys.modules["astrbot.core.platform.sources.qqofficial.qqofficial_message_event"].QQOfficialMessageEvent
-        self.context.sent.append((payload["group_openid"], parser.last_chain))
+        if payload["msg_type"] == 7:
+            self.context.sent.append((payload["group_openid"],
+                                      types.SimpleNamespace(chain=[types.SimpleNamespace(data=self._image_data)])))
+        else:
+            parser = sys.modules["astrbot.core.platform.sources.qqofficial.qqofficial_message_event"].QQOfficialMessageEvent
+            self.context.sent.append((payload["group_openid"], parser.last_chain))
+
+    async def upload_group_and_c2c_image(self, data, file_type, *, group_openid):
+        import base64
+        assert file_type == 1
+        assert group_openid == self.get_group_id()
+        self._image_data = base64.b64decode(data)
+        return {"file_info": "uploaded-image"}
 
     async def send(self, chain):
         self.context.sent.append(("group-openid", chain))
@@ -242,7 +254,8 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(context.payloads[0]["msg_type"], 2)
                 self.assertEqual(context.payloads[0]["msg_id"], "message-1")
                 self.assertNotIn("event_id", context.payloads[0])
-                self.assertEqual(context.payloads[0]["markdown"].content, plugin._help())
+                self.assertEqual(context.payloads[0]["markdown"].content, plugin._entry())
+                self.assertLess(len(plugin._entry()), 160)
                 self.assertIn("keyboard", context.payloads[0])
                 row = next(component for component in context.sent[-1][1].chain
                            if hasattr(component, "buttons"))
@@ -379,8 +392,8 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(created.stopped)
                 game = plugin.manager.games["group-openid"]
                 self.assertEqual(game.players["open-1"].name, "玩家open-1")
-                buttons = [component for component in context.sent[-1][1].chain
-                           if hasattr(component, "buttons")][0].buttons
+                buttons = [button for component in context.sent[-1][1].chain
+                           if hasattr(component, "buttons") for button in component.buttons]
                 join = next(button for button in buttons if button.label == "加入")
                 callback = types.SimpleNamespace(action_id=join.id, data=join.action.data)
                 other = OfficialEvent("", "open-2", callback)
@@ -392,8 +405,8 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("已结束的对局", [item async for item in plugin.monopoly_button(stale)][0])
                 self.assertEqual(len(game.players), 2)
 
-                lobby_buttons = [component for component in context.sent[-1][1].chain
-                                 if hasattr(component, "buttons")][0].buttons
+                lobby_buttons = [button for component in context.sent[-1][1].chain
+                                 if hasattr(component, "buttons") for button in component.buttons]
                 start = next(button for button in lobby_buttons if button.label == "开始")
                 denied = OfficialEvent("", "open-2", types.SimpleNamespace(
                     action_id=start.id, data=start.action.data))
@@ -436,13 +449,60 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(image_messages), 2)
                 self.assertEqual(len(image_messages[0].chain), 1)
                 self.assertEqual(len(image_messages[1].chain), 1)
+                image_payloads = [payload for payload in context.payloads if payload["msg_type"] == 7]
+                self.assertEqual(len(image_payloads), 2)
+                self.assertTrue(all("markdown" not in payload for payload in image_payloads))
+                self.assertTrue(all("media" in payload for payload in image_payloads))
                 buttons = [component for _, chain in context.sent for component in chain.chain
                            if hasattr(component, "buttons")]
-                buy = next(button for button in buttons[-1].buttons if button.label == "购买地产")
+                self.assertTrue(all(len(row.buttons) <= 2 for row in buttons))
+                buy = next(button for row in buttons for button in row.buttons if button.label == "购买地产")
                 actor = OfficialEvent("", game.current_id, types.SimpleNamespace(
                     action_id=buy.id, data=buy.action.data))
                 self.assertEqual([item async for item in plugin.monopoly_button(actor)], [])
                 self.assertEqual(game.deeds[3].owner, game.current_id)
+                button_images = [payload for payload in context.payloads
+                                 if payload["msg_type"] == 7 and "event_id" in payload]
+                self.assertEqual(len(button_images), 2)
+            finally:
+                await plugin.terminate()
+                for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):
+                    sys.modules.pop(name, None)
+
+    async def test_qq_official_image_failure_keeps_phase_buttons(self):
+        with patch.dict(sys.modules, _astrbot_stubs()):
+            for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):
+                sys.modules.pop(name, None)
+            module = importlib.import_module("astrbot_plugin_monopoly.main")
+            context = OfficialContext()
+            plugin = module.MonopolyPlugin(context, {"player_count": 2})
+            try:
+                for text, sender in (("/大富翁 创建", "open-1"), ("/大富翁 加入", "open-2")):
+                    [item async for item in plugin.monopoly(OfficialEvent(text, sender))]
+                game = plugin.manager.games["group-openid"]
+                event = game.io.event
+                calls = 0
+                upload = event.upload_group_and_c2c_image
+
+                async def fail_first(*args, **kwargs):
+                    nonlocal calls
+                    calls += 1
+                    if calls == 1:
+                        raise RuntimeError("image upload failed")
+                    return await upload(*args, **kwargs)
+
+                event.upload_group_and_c2c_image = fail_first
+                plugin.manager.rng = type("Dice", (), {"randint": lambda self, a, b: next(self.values),
+                                                       "values": iter((1, 2))})()
+                await plugin.manager._phase_timer(game, "roll", game.phase_token, 0)
+                self.assertEqual(calls, 2)
+                self.assertEqual(game.phase, "buy")
+                self.assertEqual(len([payload for payload in context.payloads if payload["msg_type"] == 7]), 1)
+                last = context.sent[-1][1].chain
+                self.assertTrue(any(button.label == "购买地产"
+                                    for row in last if hasattr(row, "buttons") for button in row.buttons))
+                self.assertTrue(any("image upload failed" in getattr(component, "text", "")
+                                    for component in last))
             finally:
                 await plugin.terminate()
                 for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):

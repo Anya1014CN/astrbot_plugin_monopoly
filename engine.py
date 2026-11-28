@@ -215,7 +215,8 @@ class GameManager:
                     combined.append({"type": "text", "data": {"text": message}})
                 else:
                     combined.extend(message)
-            await self._send_now(game, combined, messages[-1][1])
+            menu = next((menu for _, menu in reversed(messages) if menu), None)
+            await self._send_now(game, combined, menu)
             return
         for message, menu in messages:
             await self._send_now(game, message, menu)
@@ -602,7 +603,10 @@ class GameManager:
             if deed.owner is None:
                 game.pending_tile = tile.index
                 self._phase(game, "buy", game.settings.choice_seconds)
-                await self._say(game, player_message(player, f" 「{tile.name}」售价 ¥{tile.price}。发送 /大富翁 购买 或 /大富翁 放弃；放弃后竞拍。"), menu="buy")
+                prompt = (f" 「{tile.name}」售价 ¥{tile.price}。请选择购买或放弃，放弃后竞拍。"
+                          if getattr(game.io, "interactive_buttons", False) else
+                          f" 「{tile.name}」售价 ¥{tile.price}。发送 /大富翁 购买 或 /大富翁 放弃；放弃后竞拍。")
+                await self._say(game, player_message(player, prompt), menu="buy")
                 return
             if deed.owner != player.user_id and not deed.mortgaged:
                 rent = self._rent(game, tile, dice_total)
@@ -708,8 +712,12 @@ class GameManager:
         game.withdrawn.clear()
         self._phase(game, "auction", game.settings.auction_seconds)
         tile = BOARD[game.pending_tile]
-        await self._say(game, f"{tile.name} 开始竞拍。所有在场玩家可发送 /大富翁 出价 100（示例金额），"
-                        f"或 /大富翁 弃拍。最低 ¥10，每次至少加 ¥10；{game.settings.auction_seconds} 秒后结算。",
+        prompt = (f"{tile.name} 开始竞拍。请选择下方出价或弃拍；最低 ¥10，每次至少加 ¥10，"
+                  f"{game.settings.auction_seconds} 秒后结算。"
+                  if getattr(game.io, "interactive_buttons", False) else
+                  f"{tile.name} 开始竞拍。所有在场玩家可发送 /大富翁 出价 100（示例金额），"
+                  f"或 /大富翁 弃拍。最低 ¥10，每次至少加 ¥10；{game.settings.auction_seconds} 秒后结算。")
+        await self._say(game, prompt,
                         menu="auction")
 
     async def _bid(self, game: Game, user_id: str, args: list[str]) -> str:
@@ -760,6 +768,10 @@ class GameManager:
 
     async def _manage(self, game: Game) -> None:
         self._phase(game, "manage", game.settings.choice_seconds)
+        if getattr(game.io, "interactive_buttons", False):
+            await self._say(game, at_message(game.current_id,
+                "进入经营阶段。请选择下方按钮管理地产、交易或结束回合。"), menu="manage")
+            return
         await self._say(game, at_message(game.current_id,
             "进入经营阶段。以下编号和金额只是例子，请按状态图选地：\n"
             "建房：/大富翁 建房 01（你须持有同色整组）\n"
@@ -906,10 +918,12 @@ class GameManager:
                                            f"¥{give_cash}" if give_cash else "") if part) or "无"
         requested = "、".join(part for part in (self._tile_name(take_tile) if take_tile is not None else "",
                                              f"¥{take_cash}" if take_cash else "") if part) or "无"
+        prompt = ("请点击下方按钮接受或拒绝。" if getattr(game.io, "interactive_buttons", False)
+                  else "同意发送 /大富翁 接受；不同意发送 /大富翁 拒绝。")
         await self._say(game, player_message(
             game.players[target], "，请确认 ", game.players[user_id], " 的交易提案：\n",
             f"你获得：{offered}\n你交出：{requested}\n",
-            "同意发送 /大富翁 接受；不同意发送 /大富翁 拒绝。"), menu="trade_confirm")
+            prompt), menu="trade_confirm")
         return ""
 
     @staticmethod

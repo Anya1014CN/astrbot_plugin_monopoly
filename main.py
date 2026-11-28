@@ -58,6 +58,15 @@ class MonopolyPlugin(star.Star):
             "结束本局：/大富翁 结束。"
         )
 
+    @staticmethod
+    def _entry() -> str:
+        return (
+            "# 大富翁\n\n"
+            "创建房间后，群友点击「加入」报名。\n\n"
+            "至少 2 人时房主可开局，满员自动开局。\n\n"
+            "规则与文字指令：/大富翁 帮助"
+        )
+
     @filter.command("大富翁")
     async def monopoly(self, event: AstrMessageEvent):
         event.stop_event()
@@ -66,8 +75,8 @@ class MonopolyPlugin(star.Star):
             if self._official(event) and event.get_group_id():
                 from .qqofficial import QQOfficialIO, official_command_parts
                 parts, _ = official_command_parts(event)
-                if not parts or parts == ["帮助"]:
-                    await QQOfficialIO(event, str(event.get_group_id())).send_entry(self._help())
+                if not parts:
+                    await QQOfficialIO(event, str(event.get_group_id())).send_entry(self._entry())
                     return
             result = await self._dispatch(event)
             failure = (await self.manager.take_send_failure(str(event.get_group_id()))

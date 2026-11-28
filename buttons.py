@@ -94,14 +94,15 @@ def _page(choices: list[Choice], data: dict[str, Any], back: Choice) -> list[Cho
     page = data.get("page", 0)
     if not isinstance(page, int) or page < 0:
         raise ValueError("无效的按钮页码")
-    start = page * 20
+    start = page * 7
     if start >= len(choices) and page:
         raise ValueError("按钮页面已过期，请重新选择")
-    visible = choices[start:start + 20]
-    base = {key: value for key, value in data.items() if key in {"op", "step", "cmd", "to", "mode"}}
+    visible = choices[start:start + 7]
+    base = {key: value for key, value in data.items()
+            if key in {"op", "step", "cmd", "to", "mode", "tile", "take"}}
     if page:
         visible.append(Choice("上一页", {**base, "page": page - 1}))
-    if start + 20 < len(choices):
+    if start + 7 < len(choices):
         visible.append(Choice("下一页", {**base, "page": page + 1}))
     visible.append(back)
     return visible
@@ -165,10 +166,10 @@ def wizard_choices(game: Game, user_id: str, data: dict[str, Any]) -> tuple[str,
     if step == "swap_target" and mode == "swap":
         indices = _tradable(game, target)
         return (f"用 {BOARD[tile].name} 换哪块地产？",
-                [Choice(_deed_label(i), {"op": "nav", "step": "swap_price", "to": target,
+                _page([Choice(_deed_label(i), {"op": "nav", "step": "swap_price", "to": target,
                                          "mode": "swap", "tile": tile, "take": i})
-                 for i in indices]
-                + [Choice("返回", {"op": "nav", "step": "asset", "to": target, "mode": "swap"})])
+                 for i in indices], data,
+                 Choice("返回", {"op": "nav", "step": "asset", "to": target, "mode": "swap"})))
     if step == "price" and mode in {"buy", "sell"}:
         price = BOARD[tile].price
         amounts = sorted({max(10, price // 2), price, price * 3 // 2, price * 2})
