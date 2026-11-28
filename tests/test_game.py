@@ -8,9 +8,9 @@ from PIL import Image
 
 from astrbot_plugin_monopoly.board import BOARD, color_group
 from astrbot_plugin_monopoly.buttons import menu_choices, wizard_choices
-from astrbot_plugin_monopoly.engine import GameManager, Settings, allowed
+from astrbot_plugin_monopoly.engine import GameManager, Settings, addressed_message, allowed
 from astrbot_plugin_monopoly.onebot import OneBotIO, command_parts, mentioned_user
-from astrbot_plugin_monopoly.render import render_board, render_event, render_status
+from astrbot_plugin_monopoly.render import _asset_badges, render_board, render_event, render_status
 
 
 class FixedRandom:
@@ -98,6 +98,8 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("当前阶段", await self.manager.action("100", "1", "掷骰", []))
         self.assertEqual(await self.manager.action("100", "1", "购买", []), "")
         self.assertEqual(game.deeds[3].owner, "1")
+        self.assertEqual(game.deeds[3].acquisition_price, BOARD[3].price)
+        self.assertEqual(game.deeds[3].acquisition_method, "购入")
         self.assertEqual(await self.manager.action("100", "1", "结束回合", []), "")
         await self.auto_roll(game)
         self.assertEqual(game.players["2"].cash, 1494)
@@ -154,6 +156,8 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
         await self.manager.action("100", "1", "弃拍", [])
         self.assertEqual(len(self.io.batches), count + 1)
         self.assertEqual(game.deeds[3].owner, "2")
+        self.assertEqual(game.deeds[3].acquisition_price, 70)
+        self.assertEqual(game.deeds[3].acquisition_method, "竞拍")
 
     async def test_state_images_precede_roll_and_purchase_text(self):
         game = await self.start()
@@ -201,6 +205,9 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.io.batches), count + 1)
         self.assertEqual(game.deeds[1].owner, "2")
         self.assertEqual(game.deeds[9].owner, "1")
+        self.assertEqual(game.deeds[1].acquisition_method, "换得·收差 ¥10")
+        self.assertIsNone(game.deeds[1].acquisition_price)
+        self.assertEqual(game.deeds[9].acquisition_method, "换得·补差 ¥10")
 
     async def test_trade_examples_match_the_words_players_see(self):
         cases = [
@@ -233,6 +240,8 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(game.deeds[1].owner, "2")
         self.assertEqual(await self.manager.action("100", "2", "接受", []), "")
         self.assertEqual(game.deeds[1].owner, "1")
+        self.assertIsNone(game.deeds[1].acquisition_price)
+        self.assertEqual(game.deeds[1].acquisition_method, "赠与")
 
     async def test_buy_trade_uses_real_ownership_and_clear_terms(self):
         game = await self.start()
@@ -247,6 +256,8 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("你交出：晨光路", text)
         await self.manager.action("100", "2", "接受", [])
         self.assertEqual(game.deeds[1].owner, "1")
+        self.assertEqual(game.deeds[1].acquisition_price, 100)
+        self.assertEqual(game.deeds[1].acquisition_method, "交易")
         self.assertEqual(game.players["1"].cash, 1400)
         self.assertEqual(game.players["2"].cash, 1600)
 
@@ -326,16 +337,19 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(game.phase, "lobby")
         self.assertIn("仍在报名（2/3）", await self.manager.action("400", "1", "掷骰", []))
         lobby = self.io.messages[-1]
-        self.assertEqual([part["data"]["qq"] for part in lobby if part["type"] == "at"], ["1", "2"])
+        mentions = [part["data"]["qq"] for part in lobby if part["type"] == "at"]
+        self.assertIn("1", mentions)
+        self.assertIn("2", mentions)
+        self.assertEqual(mentions[0], "2")
         text = "".join(part["data"]["text"] for part in lobby if part["type"] == "text")
-        self.assertIn("\n1. ", text)
-        self.assertIn("\n2. ", text)
+        self.assertIn("1. ", text)
+        self.assertIn("2. ", text)
         await self.manager.join("400", "3")
         self.assertEqual(game.phase, "roll")
         prompt = self.io.messages[-1]
         self.assertEqual(prompt[0], {"type": "at", "data": {"qq": game.current_id}})
         await self.manager.status("400")
-        self.assertEqual(sum(part["type"] == "at" for part in self.io.messages[-1]), 4)
+        self.assertGreaterEqual(sum(part["type"] == "at" for part in self.io.messages[-1]), 4)
 
     async def test_manual_start_requires_host_and_two_players(self):
         settings = Settings(player_count=4)
@@ -406,6 +420,51 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
 
 
 class BoundaryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_every_text_line_is_addressed_without_replacing_player_mentions(self):
+        parts = addressed_message([
+            {"type": "text", "data": {"text": "第一句。\n第二句："}},
+            {"type": "at", "data": {"qq": "2"}},
+            {"type": "text", "data": {"text": " 已加入。"}},
+        ], "1")
+        mentions = [part["data"]["qq"] for part in parts if part["type"] == "at"]
+        self.assertEqual(mentions, ["1", "2"])
+
+    async def test_status_shows_deed_acquisition_and_grows_for_many_deeds(self):
+        from astrbot_plugin_monopoly.engine import Game, Player
+
+        game = Game("g", FakeIO(), Settings(player_count=2),
+                    {"1": Player("1", "玩家一"), "2": Player("2", "玩家二")}, ["1", "2"])
+        deed = game.deeds[1]
+        deed.owner = "1"
+        deed.acquisition_price = 137
+        deed.acquisition_method = "竞拍"
+
+        class RecordingDraw:
+            def __init__(self):
+                self.labels = []
+
+            def textbbox(self, xy, text, font):
+                return (0, 0, len(text) * 12, 20)
+
+            def text(self, xy, text, **kwargs):
+                self.labels.append(text)
+
+            def rounded_rectangle(self, *args, **kwargs):
+                pass
+
+            def rectangle(self, *args, **kwargs):
+                pass
+
+        draw = RecordingDraw()
+        _asset_badges(draw, game, "1", 374, 0, 1150)
+        self.assertIn("竞拍 ¥137", draw.labels)
+        with Image.open(io.BytesIO(render_status(game))) as image:
+            initial_height = image.height
+        for other in game.deeds.values():
+            other.owner = "1"
+        with Image.open(io.BytesIO(render_status(game))) as image:
+            self.assertGreater(image.height, initial_height)
+
     async def test_qq_keyboard_choices_cover_each_game_stage(self):
         from astrbot_plugin_monopoly.engine import Game, Player, Trade
 
@@ -443,6 +502,20 @@ class BoundaryTests(unittest.IsolatedAsyncioTestCase):
                 break
             page = next_page
         self.assertEqual(shown, set(game.deeds))
+
+    async def test_swap_price_menu_explains_manual_amount(self):
+        from astrbot_plugin_monopoly.engine import Game, Player
+
+        game = Game("g", FakeIO(), Settings(player_count=2),
+                    {"1": Player("1", "玩家一"), "2": Player("2", "玩家二")}, ["1", "2"])
+        game.deeds[1].owner = "1"
+        game.deeds[9].owner = "2"
+        title, choices = wizard_choices(game, "1", {
+            "op": "nav", "step": "swap_price", "to": "2", "mode": "swap", "tile": 1, "take": 9,
+        })
+        self.assertIn("换 01 09 补 123", title)
+        self.assertIn("从成员列表 @ 对方", title)
+        self.assertIn("我补¥100", [choice.label for choice in choices])
 
     async def test_onebot_cq_fallback_keeps_real_mentions(self):
         class Bot:

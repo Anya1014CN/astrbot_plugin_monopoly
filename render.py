@@ -173,26 +173,33 @@ def _phase_status(game: Game) -> tuple[str, str]:
 
 
 def _asset_badges(draw: ImageDraw.ImageDraw, game: Game,
-                  user_id: str, x: int, y: int, right: int) -> None:
+                  user_id: str, x: int, y: int, right: int, *, paint: bool = True) -> int:
     owned = [(index, deed) for index, deed in game.deeds.items() if deed.owner == user_id]
     if not owned:
-        draw.text((x, y), "暂无地产", font=_font(18), fill=MUTED)
-        return
+        if paint:
+            draw.text((x, y), "暂无地产", font=_font(18), fill=MUTED)
+        return 24
+    start_x, start_y = x, y
     for index, deed in owned:
         tile = BOARD[index]
         suffix = " · 酒店" if deed.buildings == 5 else f" · 房{deed.buildings}" if deed.buildings else ""
         suffix += " · 抵押" if deed.mortgaged else ""
         label = f"{index:02d} {tile.name}{suffix}"
-        font = _font(16)
-        width = draw.textbbox((0, 0), label, font=font)[2] + 23
+        detail = (f"{deed.acquisition_method} ¥{deed.acquisition_price}"
+                  if deed.acquisition_price is not None else deed.acquisition_method or "来源未记录")
+        width = max(draw.textbbox((0, 0), label, font=_font(16))[2],
+                    draw.textbbox((0, 0), detail, font=_font(14))[2]) + 23
         if x + width > right:
-            x, y = 374, y + 26
-        fill = "#ffe4df" if deed.mortgaged else "#eef3f5"
-        draw.rounded_rectangle((x, y, x + width, y + 23), radius=3,
-                               fill=fill, outline="#bccbd1", width=1)
-        draw.rectangle((x + 2, y + 2, x + 7, y + 21), fill=COLORS.get(tile.color, "#506874"))
-        draw.text((x + 13, y + 1), label, font=font, fill=INK)
+            x, y = start_x, y + 50
+        if paint:
+            fill = "#ffe4df" if deed.mortgaged else "#eef3f5"
+            draw.rounded_rectangle((x, y, x + width, y + 43), radius=3,
+                                   fill=fill, outline="#bccbd1", width=1)
+            draw.rectangle((x + 2, y + 2, x + 7, y + 41), fill=COLORS.get(tile.color, "#506874"))
+            draw.text((x + 13, y + 1), label, font=_font(16), fill=INK)
+            draw.text((x + 13, y + 23), detail, font=_font(14), fill=MUTED)
         x += width + 7
+    return y - start_y + 43
 
 
 def render_board(game: Game) -> bytes:
@@ -280,8 +287,10 @@ def render_board(game: Game) -> bytes:
 
 def render_status(game: Game) -> bytes:
     asset_top = 190
-    asset_row = 148
-    image = Image.new("RGBA", (1240, asset_top + asset_row * len(game.order) + 52), PAPER)
+    probe = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+    row_heights = [max(148, 37 + _asset_badges(probe, game, user_id, 374, 0, 1150,
+                                               paint=False) + 15) for user_id in game.order]
+    image = Image.new("RGBA", (1240, asset_top + sum(row_heights) + 52), PAPER)
     draw = ImageDraw.Draw(image)
     player_colors = {player_id: TOKENS[i % len(TOKENS)] for i, player_id in enumerate(game.order)}
     player_numbers = {player_id: i + 1 for i, player_id in enumerate(game.order)}
@@ -291,12 +300,13 @@ def render_status(game: Game) -> bytes:
     draw.text((86, 86), detail, font=_fit(draw, detail, 1054, 19), fill="white")
     draw.text((68, 146), "玩家地产与状态", font=_font(27), fill=INK)
     draw.text((955, 154), "编号对应地图外圈标记", font=_font(16), fill=MUTED)
+    y = asset_top
     for n, user_id in enumerate(game.order):
         player = game.players[user_id]
-        y = asset_top + n * asset_row
-        draw.rounded_rectangle((64, y, 1176, y + asset_row - 8), radius=6,
+        row_height = row_heights[n]
+        draw.rounded_rectangle((64, y, 1176, y + row_height - 8), radius=6,
                                fill="#ffffff" if n % 2 == 0 else "#e8eff1")
-        draw.rectangle((64, y, 73, y + asset_row - 8), fill=player_colors[user_id])
+        draw.rectangle((64, y, 73, y + row_height - 8), fill=player_colors[user_id])
         draw.ellipse((88, y + 20, 126, y + 58), fill=player_colors[user_id])
         draw.text((107, y + 39), str(player_numbers[user_id]), font=_font(21),
                   fill="white", anchor="mm")
@@ -312,6 +322,7 @@ def render_status(game: Game) -> bytes:
         owned_count = sum(deed.owner == user_id for deed in game.deeds.values())
         draw.text((374, y + 10), f"地产 {owned_count} 处", font=_font(17), fill=MUTED)
         _asset_badges(draw, game, user_id, 374, y + 37, 1150)
+        y += row_height
     return _png(image)
 
 

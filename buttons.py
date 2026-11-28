@@ -192,5 +192,8 @@ def wizard_choices(game: Game, user_id: str, data: dict[str, Any]) -> tuple[str,
             if game.players[target].cash >= amount:
                 choices.append(Choice(f"对方补¥{amount}", {"op": "command", "cmd": "交易", "to": target,
                                                       "args": ["换", str(tile), str(take), "收", str(amount)]}))
-        return f"{BOARD[tile].name} 换 {BOARD[take].name}：选择差价", choices
+        title = (f"{BOARD[tile].name} 换 {BOARD[take].name}：选择差价。\n"
+                 f"也可手动输入金额：先输入 /大富翁 交易，再从成员列表 @ 对方，"
+                 f"最后输入 换 {tile:02d} {take:02d} 补 123（或 收 123），整条消息一起发送。")
+        return title, choices
     raise ValueError("按钮步骤已失效，请重新打开经营菜单")

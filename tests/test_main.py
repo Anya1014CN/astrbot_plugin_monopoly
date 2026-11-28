@@ -150,6 +150,14 @@ class Bot:
         return {"data": {"card": "玩家"}}
 
 
+class ChainResult(str):
+    def __new__(cls, chain):
+        value = "".join(getattr(component, "text", "") for component in chain).strip()
+        result = str.__new__(cls, value)
+        result.chain = chain
+        return result
+
+
 class Event:
     def __init__(self, text, sender="1"):
         self.text = text
@@ -182,7 +190,7 @@ class Event:
         return text
 
     def chain_result(self, chain):
-        return types.SimpleNamespace(chain=chain)
+        return ChainResult(chain)
 
 
 class OfficialContext:
@@ -295,7 +303,9 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(context.payloads[0]["msg_type"], 2)
                 self.assertEqual(context.payloads[0]["msg_id"], "message-1")
                 self.assertNotIn("event_id", context.payloads[0])
-                self.assertEqual(context.payloads[0]["markdown"].content, plugin._entry())
+                self.assertIn("创建房间后", context.payloads[0]["markdown"].content)
+                self.assertIn('<qqbot-at-user id="open-1" />', context.payloads[0]["markdown"].content)
+                self.assertGreaterEqual(context.payloads[0]["markdown"].content.count('<qqbot-at-user id="open-1" />'), 4)
                 self.assertLess(len(plugin._entry()), 160)
                 self.assertIn("keyboard", context.payloads[0])
                 row = next(component for component in context.sent[-1][1].chain
@@ -406,7 +416,9 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                 accept = next(button for button in confirm if button.label == "接受交易")
                 unauthorized = OfficialEvent("", "open-1", types.SimpleNamespace(
                     action_id=accept.id, data=accept.action.data))
-                self.assertIn("被邀请", [item async for item in plugin.monopoly_button(unauthorized)][0])
+                denial = [item async for item in plugin.monopoly_button(unauthorized)][0]
+                self.assertIn("被邀请", denial)
+                self.assertEqual(denial.chain[0].qq, "open-1")
                 accepted = OfficialEvent("", "open-2", types.SimpleNamespace(
                     action_id=accept.id, data=accept.action.data))
                 self.assertEqual([item async for item in plugin.monopoly_button(accepted)], [])

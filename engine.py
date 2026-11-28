@@ -50,6 +50,30 @@ def player_message(*parts: str | Player) -> list[dict[str, Any]]:
     return message
 
 
+def addressed_message(message: str | list[dict[str, Any]], user_id: str) -> list[dict[str, Any]]:
+    parts = ([{"type": "text", "data": {"text": message}}] if isinstance(message, str) else message)
+    addressed: list[dict[str, Any]] = []
+    line_start = True
+    for part_index, part in enumerate(parts):
+        if part.get("type") == "at":
+            addressed.append(part)
+            line_start = False
+            continue
+        if part.get("type") != "text":
+            addressed.append(part)
+            continue
+        chunks = str(part.get("data", {}).get("text", "")).splitlines(keepends=True)
+        for chunk_index, chunk in enumerate(chunks):
+            next_is_at = (chunk_index == len(chunks) - 1 and part_index + 1 < len(parts)
+                          and parts[part_index + 1].get("type") == "at")
+            if line_start and chunk.strip() and not next_is_at:
+                addressed.append({"type": "at", "data": {"qq": user_id}})
+                addressed.append({"type": "text", "data": {"text": " "}})
+            addressed.append({"type": "text", "data": {"text": chunk}})
+            line_start = chunk.endswith("\n")
+    return addressed
+
+
 @dataclass(frozen=True)
 class Settings:
     player_count: int = 4
@@ -87,6 +111,8 @@ class Deed:
     owner: str | None = None
     buildings: int = 0  # 0–4 houses; 5 is a hotel.
     mortgaged: bool = False
+    acquisition_price: int | None = None
+    acquisition_method: str = ""
 
 
 @dataclass
@@ -198,7 +224,9 @@ class GameManager:
             LOG.exception("Monopoly group message failed; preserved game %s", game.group_id)
             return False
 
-    async def _say(self, game: Game, message: str | list[dict[str, Any]], menu: str | None = None) -> bool:
+    async def _say(self, game: Game, message: str | list[dict[str, Any]], menu: str | None = None,
+                   target: str | None = None) -> bool:
+        message = addressed_message(message, target or game.current_id)
         if game.queued_messages is not None:
             game.queued_messages.append((message, menu))
             return True
@@ -254,13 +282,13 @@ class GameManager:
             LOG.exception("Monopoly image failed; text game continues")
             return False
 
-    async def _state_images(self, game: Game) -> bool:
+    async def _state_images(self, game: Game, target: str | None = None) -> bool:
         try:
             board = game.io.render_board(game)
             status = game.io.render_status(game)
         except Exception as exc:
             LOG.exception("Monopoly state rendering failed")
-            await self._say(game, f"地图或玩家状态图生成失败：{describe_error(exc)}")
+            await self._say(game, f"地图或玩家状态图生成失败：{describe_error(exc)}", target=target)
             return False
         try:
             await game.io.send_images(board, status)
@@ -268,13 +296,13 @@ class GameManager:
         except Exception as exc:
             if getattr(game.io, "separate_images", False):
                 LOG.exception("Monopoly QQ official state image failed")
-                await self._say(game, f"地图或玩家状态图发送失败：{describe_error(exc)}")
+                await self._say(game, f"地图或玩家状态图发送失败：{describe_error(exc)}", target=target)
                 return False
             LOG.exception("Monopoly state images failed; retrying separately")
             sent = await self._image(game, board)
             sent = await self._image(game, status) and sent
             if not sent:
-                await self._say(game, f"地图或玩家状态图发送失败：{describe_error(exc)}")
+                await self._say(game, f"地图或玩家状态图发送失败：{describe_error(exc)}", target=target)
             return sent
 
     async def _event_image(self, game: Game, title: str, description: str) -> None:
@@ -305,7 +333,8 @@ class GameManager:
                         self.clock() - game.last_activity >= game.settings.inactivity_minutes * 60):
                     self._close(game)
                     try:
-                        await game.io.group("本群大富翁因长时间无人有效操作，已自动结束。")
+                        await game.io.group(addressed_message(
+                            "本群大富翁因长时间无人有效操作，已自动结束。", game.current_id))
                     except Exception:
                         LOG.exception("Could not announce inactivity close")
         except asyncio.CancelledError:
@@ -392,7 +421,7 @@ class GameManager:
             if len(game.players) == game.settings.player_count:
                 await self._start(game)
             else:
-                await self._say(game, self._lobby_message(game, "加入成功。"), menu="lobby")
+                await self._say(game, self._lobby_message(game, "加入成功。"), menu="lobby", target=user_id)
             return ""
 
     async def rename(self, group_id: str, user_id: str, name: str) -> str:
@@ -408,7 +437,7 @@ class GameManager:
             game.manual_names.add(user_id)
             self._touch(game)
             if game.phase == "lobby":
-                await self._say(game, self._lobby_message(game, "昵称已更新。"), menu="lobby")
+                await self._say(game, self._lobby_message(game, "昵称已更新。"), menu="lobby", target=user_id)
             else:
                 await self._state_images(game)
                 await self._say(game, player_message(player, f" 的显示名已改为「{name}」。"))
@@ -431,7 +460,7 @@ class GameManager:
                 game.host_id = game.order[0]
             self._touch(game)
             await self._say(game, player_message(player, " 已退出。\n") +
-                            self._lobby_message(game, "当前报名。"), menu="lobby")
+                            self._lobby_message(game, "当前报名。"), menu="lobby", target=user_id)
             return ""
 
     async def start(self, group_id: str, user_id: str) -> str:
@@ -449,26 +478,27 @@ class GameManager:
             await self._start(game)
             return ""
 
-    async def end(self, group_id: str) -> str:
+    async def end(self, group_id: str, actor_id: str | None = None) -> str:
         async with self.lock:
             game = self.games.get(group_id)
             if not game:
                 return "本群没有进行中的大富翁游戏。"
             self._close(game)
             try:
-                await game.io.group("本群大富翁已结束，可重新创建。")
+                await game.io.group(addressed_message("本群大富翁已结束，可重新创建。",
+                                                       actor_id or game.current_id))
             except Exception:
                 LOG.exception("Could not announce manual close")
             return ""
 
-    async def status(self, group_id: str) -> str:
+    async def status(self, group_id: str, requester_id: str | None = None) -> str:
         async with self.lock:
             game = self.games.get(group_id)
             if not game:
                 return "本群没有进行中的大富翁游戏。"
             if game.phase == "lobby":
                 message = self._lobby_message(game, "大富翁仍在报名。")
-                if await self._say(game, message):
+                if await self._say(game, message, target=requester_id):
                     return ""
                 return (f"报名中：{len(game.players)}/{game.settings.player_count} 人；"
                         "至少 2 人后房主可发送 /大富翁 开始。")
@@ -478,17 +508,17 @@ class GameManager:
                 game.players[game.current_id], "。\n资产："]
             for player_id in ranking:
                 parts.extend(("\n", game.players[player_id], f" 净资产 ¥{game.net_worth(player_id)}"))
-            if await self._say(game, player_message(*parts)):
+            if await self._say(game, player_message(*parts), target=requester_id):
                 return ""
             return (f"第 {game.round_no} 轮，阶段：{game.phase}；"
                     f"当前：{game.players[game.current_id].name}。")
 
-    async def map(self, group_id: str) -> str:
+    async def map(self, group_id: str, requester_id: str | None = None) -> str:
         async with self.lock:
             game = self.games.get(group_id)
             if not game:
                 return "本群没有进行中的大富翁游戏。"
-            return "" if await self._state_images(game) else "状态图片发送失败，请查看 /大富翁 状态。"
+            return "" if await self._state_images(game, requester_id) else "状态图片发送失败，请查看 /大富翁 状态。"
 
     async def _start(self, game: Game) -> None:
         combine = getattr(game.io, "combine_queued_messages", False)
@@ -722,7 +752,10 @@ class GameManager:
         if player.cash < tile.price:
             return "现金不足；可发送 /大富翁 放弃进入竞拍。"
         player.cash -= tile.price
-        game.deeds[index].owner = player.user_id
+        deed = game.deeds[index]
+        deed.owner = player.user_id
+        deed.acquisition_price = tile.price
+        deed.acquisition_method = "购入"
         game.pending_tile = None
         await self._say(game, player_message(player, f" 购买 {tile.name}，支付 ¥{tile.price}，剩余 ¥{player.cash}。"))
         await self._manage(game)
@@ -754,7 +787,8 @@ class GameManager:
             return f"本次出价至少 ¥{minimum}，且不能超过当前现金。"
         game.bids[user_id] = amount
         self._touch(game)
-        await self._say(game, player_message(game.players[user_id], f" 出价 ¥{amount}。"), menu="auction")
+        await self._say(game, player_message(game.players[user_id], f" 出价 ¥{amount}。"), menu="auction",
+                        target=user_id)
         return ""
 
     async def _withdraw(self, game: Game, user_id: str) -> str:
@@ -777,7 +811,10 @@ class GameManager:
         if valid:
             amount, winner = max(valid, key=lambda item: item[0])
             game.players[winner].cash -= amount
-            game.deeds[index].owner = winner
+            deed = game.deeds[index]
+            deed.owner = winner
+            deed.acquisition_price = amount
+            deed.acquisition_method = "竞拍"
             await self._say(game, player_message("竞拍结束：", game.players[winner],
                                                 f" 以 ¥{amount} 获得 {tile.name}。"))
         else:
@@ -971,9 +1008,25 @@ class GameManager:
                 game.players[trade.from_id].cash += trade.take_cash - trade.give_cash
                 game.players[trade.to_id].cash += trade.give_cash - trade.take_cash
                 if trade.give_tile is not None:
-                    game.deeds[trade.give_tile].owner = trade.to_id
+                    deed = game.deeds[trade.give_tile]
+                    deed.owner = trade.to_id
+                    deed.acquisition_price = trade.take_cash if trade.take_tile is None and trade.take_cash else None
+                    if trade.take_tile is not None:
+                        difference = trade.take_cash - trade.give_cash
+                        deed.acquisition_method = (f"换得·补差 ¥{difference}" if difference > 0 else
+                                                   f"换得·收差 ¥{-difference}" if difference < 0 else "换得")
+                    else:
+                        deed.acquisition_method = "交易" if deed.acquisition_price is not None else "赠与"
                 if trade.take_tile is not None:
-                    game.deeds[trade.take_tile].owner = trade.from_id
+                    deed = game.deeds[trade.take_tile]
+                    deed.owner = trade.from_id
+                    deed.acquisition_price = trade.give_cash if trade.give_tile is None and trade.give_cash else None
+                    if trade.give_tile is not None:
+                        difference = trade.give_cash - trade.take_cash
+                        deed.acquisition_method = (f"换得·补差 ¥{difference}" if difference > 0 else
+                                                   f"换得·收差 ¥{-difference}" if difference < 0 else "换得")
+                    else:
+                        deed.acquisition_method = "交易" if deed.acquisition_price is not None else "赠与"
                 await self._say(game, player_message(game.players[trade.from_id], " 与 ",
                                                     game.players[trade.to_id], " 的交易已完成。"))
         await self._manage(game)
@@ -1015,6 +1068,8 @@ class GameManager:
         for deed in game.deeds.values():
             if deed.owner == debtor_id:
                 deed.owner = creditor_id
+                deed.acquisition_price = None
+                deed.acquisition_method = "抵债" if creditor_id else ""
                 if creditor_id is None:
                     deed.mortgaged = False
                 deed.buildings = 0

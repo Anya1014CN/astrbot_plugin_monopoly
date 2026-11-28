@@ -5,11 +5,12 @@ from __future__ import annotations
 import logging
 
 import astrbot.api.star as star
+import astrbot.api.message_components as Comp
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.core.config.astrbot_config import AstrBotConfig
 
 from .buttons import Choice, wizard_choices
-from .engine import GameManager, Settings, allowed, trade_help
+from .engine import GameManager, Settings, addressed_message, allowed, trade_help
 from .errors import describe_error
 from .onebot import OneBotIO, command_parts, mentioned_user
 
@@ -89,11 +90,23 @@ class MonopolyPlugin(star.Star):
     @staticmethod
     def _entry() -> str:
         return (
-            "# 大富翁\n\n"
+            "**大富翁**\n\n"
             "创建房间后，群友点击「加入」报名。\n\n"
             "至少 2 人时房主可开局，满员自动开局。\n\n"
             "规则与文字指令：/大富翁 帮助"
         )
+
+    @staticmethod
+    def _reply(event: AstrMessageEvent, message: str):
+        if not event.get_group_id() or not event.get_sender_id():
+            return event.plain_result(message)
+        components = []
+        for part in addressed_message(message, str(event.get_sender_id())):
+            if part["type"] == "at":
+                components.append(Comp.At(qq=part["data"]["qq"]))
+            else:
+                components.append(Comp.Plain(part["data"]["text"]))
+        return event.chain_result(components)
 
     @filter.command("大富翁")
     async def monopoly(self, event: AstrMessageEvent):
@@ -120,7 +133,7 @@ class MonopolyPlugin(star.Star):
             else:
                 result = f"大富翁操作失败：{describe_error(exc)}。本群尚未创建游戏。"
         if result:
-            yield event.plain_result(result)
+            yield self._reply(event, result)
 
     async def _dispatch(self, event: AstrMessageEvent) -> str:
         official = self._official(event)
@@ -151,15 +164,15 @@ class MonopolyPlugin(star.Star):
         if command == "开始":
             return await self.manager.start(group_id, user_id)
         if command == "状态":
-            return await self.manager.status(group_id)
+            return await self.manager.status(group_id, user_id)
         if command == "地图":
-            return await self.manager.map(group_id)
+            return await self.manager.map(group_id, user_id)
         if command == "昵称":
             return await self.manager.rename(group_id, user_id, " ".join(args))
         if command in {"结束", "重置"}:
             if not self._authorized(event, "end"):
                 return "你没有结束或重置游戏的权限。"
-            return await self.manager.end(group_id)
+            return await self.manager.end(group_id, user_id)
         actions = {"掷骰", "保释", "购买", "放弃", "出价", "弃拍", "建房", "卖房",
                    "抵押", "赎回", "交易", "接受", "拒绝", "结束回合"}
         if command not in actions:
@@ -209,7 +222,7 @@ class MonopolyPlugin(star.Star):
             LOG.exception("Monopoly button failed")
             result = f"按钮操作失败：{describe_error(exc)}。对局状态已保留。"
         if result:
-            yield event.plain_result(result)
+            yield self._reply(event, result)
 
     async def _dispatch_button(self, event: AstrMessageEvent, data: object) -> str:
         if not self._official(event) or not event.get_group_id() or not isinstance(data, dict):
@@ -226,9 +239,9 @@ class MonopolyPlugin(star.Star):
         operation = data.get("op")
         if operation == "query":
             if data.get("cmd") == "地图":
-                return await self.manager.map(group_id)
+                return await self.manager.map(group_id, user_id)
             if data.get("cmd") == "状态":
-                return await self.manager.status(group_id)
+                return await self.manager.status(group_id, user_id)
             return "无效的查询按钮。"
         if data.get("t") != game.phase_token:
             return "游戏已经进入下一阶段，请使用最新消息中的按钮。"
@@ -242,7 +255,7 @@ class MonopolyPlugin(star.Star):
             if not self._authorized(event, "end"):
                 return "你没有结束游戏的权限。"
             if operation == "end":
-                return await self.manager.end(group_id)
+                return await self.manager.end(group_id, user_id)
             await game.io.send_options("确定要结束本群大富翁吗？", [
                 Choice("确认结束", {"op": "end"}, "danger"),
                 Choice("继续游戏", {"op": "cancel"}),

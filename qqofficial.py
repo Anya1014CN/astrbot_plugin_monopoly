@@ -14,22 +14,24 @@ from botpy.types.message import MarkdownPayload
 
 from . import render
 from .buttons import Choice, menu_choices
+from .engine import addressed_message
 from .onebot import command_parts
 
 BUTTON_PREFIX = "monopoly:"
 MENTION = re.compile(r'<qqbot-at-user\s+id="([^"]+)"\s*/?>')
 
 
-def entry_components(text: str, group_id: str) -> list[Any]:
-    return [
-        Comp.Plain(text),
-        Comp.ActionRow(buttons=[Comp.Button(
+def entry_components(text: str, group_id: str, user_id: str) -> list[Any]:
+    components = [Comp.At(qq=part["data"]["qq"]) if part["type"] == "at"
+                  else Comp.Plain(part["data"]["text"])
+                  for part in addressed_message(text, user_id)]
+    components.append(Comp.ActionRow(buttons=[Comp.Button(
             id=f"{BUTTON_PREFIX}create",
             label="创建游戏",
             action=Comp.Button.CallbackAction(data={"g": group_id, "op": "create"}),
             style=Comp.Button.Style.PRIMARY,
-        )], action_timeout=3600),
-    ]
+        )], action_timeout=3600))
+    return components
 
 
 def official_command_parts(event: Any) -> tuple[list[str], list[str]]:
@@ -62,7 +64,8 @@ class QQOfficialIO:
             self.names[user_id] = name.strip()
 
     async def send_entry(self, text: str) -> None:
-        await self._send_markdown(entry_components(text, self.group_id))
+        await self._send_markdown(entry_components(text, self.group_id,
+                                                   str(self.event.get_sender_id())))
 
     def _reply_reference(self) -> dict[str, str]:
         interaction = self.event.get_button_interaction()
@@ -143,7 +146,7 @@ class QQOfficialIO:
     async def send_options(self, title: str, choices: list[Choice]) -> None:
         if not self.game:
             raise RuntimeError("QQ official game is not bound")
-        components = [Comp.Plain(title)]
+        components = self._components(addressed_message(title, str(self.event.get_sender_id())))
         rows = self._rows(self.game, choices)
         await self._send_markdown(components + rows)
 
