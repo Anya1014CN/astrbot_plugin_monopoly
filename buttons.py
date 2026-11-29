@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from .board import BOARD, color_group
+from .board import BOARD, color_group, tile_label
 from .engine import Game, building_restriction
 
 
@@ -170,7 +170,7 @@ def wizard_choices(game: Game, user_id: str, data: dict[str, Any]) -> tuple[str,
         raise ValueError("地块已失效，请重新选择")
     if step == "swap_target" and mode == "swap":
         indices = _tradable(game, target)
-        return (f"用 {BOARD[tile].name} 换哪块地产？",
+        return (f"用 {tile_label(BOARD[tile])} 换哪块地产？",
                 _page([Choice(_deed_label(i), {"op": "nav", "step": "swap_price", "to": target,
                                          "mode": "swap", "tile": tile, "take": i})
                  for i in indices], data,
@@ -182,7 +182,7 @@ def wizard_choices(game: Game, user_id: str, data: dict[str, Any]) -> tuple[str,
         choices = [Choice(f"¥{amount}", {"op": "command", "cmd": "交易", "to": target,
                                          "args": ["买" if mode == "buy" else "卖", str(tile), str(amount)]})
                    for amount in amounts if amount <= game.players[payer].cash]
-        return (f"{BOARD[tile].name}：选择议价金额；其他金额可用文字交易指令。",
+        return (f"{tile_label(BOARD[tile])}：选择议价金额；其他金额可用文字交易指令。",
                 choices + [Choice("返回", {"op": "nav", "step": "asset", "to": target, "mode": mode})])
     if step == "swap_price" and mode == "swap":
         take = data.get("take")
@@ -197,7 +197,7 @@ def wizard_choices(game: Game, user_id: str, data: dict[str, Any]) -> tuple[str,
             if game.players[target].cash >= amount:
                 choices.append(Choice(f"对方补¥{amount}", {"op": "command", "cmd": "交易", "to": target,
                                                       "args": ["换", str(tile), str(take), "收", str(amount)]}))
-        title = (f"{BOARD[tile].name} 换 {BOARD[take].name}：选择差价。\n"
+        title = (f"{tile_label(BOARD[tile])} 换 {tile_label(BOARD[take])}：选择差价。\n"
                  f"也可手动输入金额：先输入 /大富翁 交易，再从成员列表 @ 对方，"
                  f"最后输入 换 {tile:02d} {take:02d} 补 123（或 收 123），整条消息一起发送。")
         return title, choices

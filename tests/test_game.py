@@ -136,6 +136,35 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.io.batches), count + 3)
         self.assertTrue(all(item.startswith(b"\x89PNG") for item in self.io.batches[-1]))
 
+    async def test_status_summarizes_position_cash_value_and_color_counts(self):
+        game = await self.start()
+        game.phase = "manage"
+        game.players["1"].position = 3
+        game.players["1"].cash = 1234
+        for index in (1, 13, 3, 5):
+            game.deeds[index].owner = "1"
+        self.assertEqual(await self.manager.status("100", "2"), "")
+        status = self.io.messages[-1]
+        text = "".join(part["data"]["text"] for part in status if part["type"] == "text")
+        self.assertIn("03 花园街（琥珀橙）", text)
+        self.assertIn("现金 ¥1234", text)
+        self.assertIn("总资产 ¥", text)
+        self.assertIn("地产 4 处（珊瑚红×2、琥珀橙×1、铁路×1）", text)
+        self.assertNotIn("晨光路", text)
+
+    async def test_even_building_allows_four_houses_then_hotel(self):
+        game = await self.start()
+        game.phase = "manage"
+        game.players["1"].cash = 5000
+        group = color_group("coral")
+        for index in group:
+            game.deeds[index].owner = "1"
+        for level in range(1, 6):
+            for index in group:
+                self.assertEqual(await self.manager.action("100", "1", "建房", [str(index)]), "")
+                self.assertEqual(game.deeds[index].buildings, level)
+        self.assertIn("不能继续建造", await self.manager.action("100", "1", "建房", [str(group[0])]))
+
     async def test_lobby_and_manual_end_stay_text_only(self):
         settings = Settings(player_count=4)
         await self.manager.create("600", "1", self.io, settings)
@@ -485,6 +514,37 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
 
 
 class BoundaryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_onebot_combines_two_images_and_following_text(self):
+        class Bot:
+            def __init__(self):
+                self.sent = []
+
+            async def send_group_msg(self, **kwargs):
+                self.sent.append(kwargs["message"])
+                return {"status": "ok", "retcode": 0}
+
+            async def call_action(self, action, **kwargs):
+                return {"data": {"card": f"玩家{kwargs['user_id']}"}}
+
+        bot = Bot()
+        manager = GameManager(rng=FixedRandom([3]), price_rng=random.Random(7))
+        try:
+            await manager.create("100", "1", OneBotIO(bot, "99", "100"), Settings(player_count=2))
+            await manager.join("100", "2")
+            game = manager.games["100"]
+            before = len(bot.sent)
+            await manager._phase_timer(game, "roll", game.phase_token, 0)
+            self.assertEqual(len(bot.sent), before + 1)
+            message = bot.sent[-1]
+            self.assertEqual([segment["type"] for segment in message[:2]], ["image", "image"])
+            self.assertTrue(any(segment["type"] == "at" for segment in message[2:]))
+            text = "".join(segment["data"]["text"] for segment in message[2:]
+                           if segment["type"] == "text")
+            self.assertIn("掷出 3", text)
+            self.assertIn("花园街（琥珀橙）", text)
+        finally:
+            await manager.shutdown()
+
     async def test_colors_are_evenly_spaced_and_each_game_has_its_own_prices(self):
         for color in {tile.color for tile in BOARD if tile.kind == "street"}:
             indices = color_group(color)
@@ -612,7 +672,16 @@ class BoundaryTests(unittest.IsolatedAsyncioTestCase):
 
         draw = RecordingDraw()
         _asset_badges(draw, game, "1", 374, 0, 1150)
-        self.assertIn("竞拍 ¥137", draw.labels)
+        self.assertIn("竞拍花 ¥137", draw.labels)
+        deed.acquisition_method = "购入"
+        draw.labels.clear()
+        _asset_badges(draw, game, "1", 374, 0, 1150)
+        self.assertIn("直接购入花 ¥137", draw.labels)
+        deed.acquisition_method = "交易"
+        deed.acquired_from = "2"
+        draw.labels.clear()
+        _asset_badges(draw, game, "1", 374, 0, 1150)
+        self.assertIn("从2号玩家购入花 ¥137", draw.labels)
         with Image.open(io.BytesIO(render_status(game))) as image:
             initial_height = image.height
         for other in game.deeds.values():
@@ -735,10 +804,10 @@ class BoundaryTests(unittest.IsolatedAsyncioTestCase):
         game = Game("100", FakeIO(), Settings(player_count=6), players, list(players))
         game.deeds[1].owner = "1"
         with Image.open(io.BytesIO(render_board(game))) as image:
-            self.assertEqual(image.size, (1620, 990))
+            self.assertEqual(image.size, (1800, 1160))
             # Six distinct markers remain visible above the top-right tile (24).
-            colors = {image.getpixel((x, 55)) for x in range(1370, 1525)}
+            colors = {image.getpixel((x, 60)) for x in range(1530, 1706)}
             self.assertGreaterEqual(len(colors), 6)
-            self.assertEqual(image.getpixel((1222, 871)), (220, 70, 59))
+            self.assertEqual(image.getpixel((1364, 1032)), (220, 70, 59))
         with Image.open(io.BytesIO(render_status(game))) as image:
             self.assertEqual(image.size, (1240, 1130))

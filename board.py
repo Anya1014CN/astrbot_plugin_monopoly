@@ -46,6 +46,15 @@ def load_board(path: Path | None = None) -> tuple[Tile, ...]:
 
 BOARD = load_board()
 
+COLOR_NAMES = {
+    "coral": "珊瑚红", "amber": "琥珀橙", "lime": "草绿",
+    "teal": "蓝绿", "blue": "蓝色", "violet": "紫色",
+}
+
+
+def tile_label(tile: Tile) -> str:
+    return f"{tile.name}（{COLOR_NAMES[tile.color]}）" if tile.kind == "street" else tile.name
+
 
 def color_group(color: str) -> tuple[int, ...]:
     return tuple(tile.index for tile in BOARD if tile.kind == "street" and tile.color == color)

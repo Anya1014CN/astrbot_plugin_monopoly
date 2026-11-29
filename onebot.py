@@ -91,6 +91,13 @@ class OneBotIO:
                     for item in data]
         await self.group(segments)
 
+    async def send_state_update(self, board: bytes, status: bytes,
+                                message: list[dict[str, Any]]) -> None:
+        segments = [{"type": "image", "data": {"file": "base64://" + base64.b64encode(item).decode("ascii")}}
+                    for item in (board, status)]
+        segments.extend(message)
+        await self.group(segments)
+
     async def member_name(self, user_id: str) -> str:
         result = self._check(await self.bot.call_action(
             "get_group_member_info", group_id=int(self.group_id), user_id=int(user_id),
