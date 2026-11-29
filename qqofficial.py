@@ -35,6 +35,21 @@ def entry_components(text: str, group_id: str) -> list[Any]:
     return components
 
 
+def utility_rows(group_id: str, game: Any = None) -> list[Any]:
+    base = {"g": group_id}
+    if game is not None:
+        base["n"] = game.game_id
+    choices = (("状态", {"op": "query", "cmd": "状态"}),
+               ("地图", {"op": "query", "cmd": "地图"}),
+               ("结束游戏", {"op": "confirm_end"}))
+    buttons = [Comp.Button(id=f"{BUTTON_PREFIX}utility-{index}", label=label,
+                          action=Comp.Button.CallbackAction(data={**base, **data}),
+                          style=Comp.Button.Style("danger" if index == 2 else "default"))
+               for index, (label, data) in enumerate(choices)]
+    # Utility actions do not expire when the turn changes.
+    return [Comp.ActionRow(buttons=buttons[:2]), Comp.ActionRow(buttons=buttons[2:])]
+
+
 def official_command_parts(event: Any) -> tuple[list[str], list[str]]:
     raw = getattr(event.message_obj, "raw_message", None)
     content = getattr(raw, "content", None) or event.get_message_str()
@@ -100,9 +115,10 @@ class QQOfficialIO:
 
     async def _send_markdown(self, components: list[Any], *, join_input: bool = False,
                              amount_input: tuple[str, str] | None = None,
-                             verify_images: bool = False, reply_event: Any = None) -> None:
+                             verify_images: bool = False, reply_event: Any = None,
+                             auction_input: bool = False) -> None:
         event = reply_event or self.event
-        chain = MessageChain(chain=components, use_markdown_=True)
+        chain = MessageChain(chain=components + utility_rows(self.group_id, self.game), use_markdown_=True)
         content, *_ = await QQOfficialMessageEvent._parse_to_qqofficial(chain)
         if not content:
             raise ValueError("QQ 官方 Markdown 消息内容不能为空")
@@ -129,6 +145,18 @@ class QQOfficialIO:
                     "unsupport_tips": f"请发送 /大富翁 报价 {token} 金额",
                 },
             }]})
+        if auction_input and self.game and self.game.phase == "auction":
+            if keyboard is None:
+                keyboard = {"content": {"rows": []}}
+            keyboard["content"]["rows"].insert(0, {"buttons": [{
+                "id": f"{BUTTON_PREFIX}bid-input",
+                "render_data": {"label": "输入出价", "visited_label": "输入出价", "style": 1},
+                "action": {"type": 2, "permission": {"type": 2},
+                           "data": f"/大富翁 出价 {self.game.auction_id} ", "enter": False,
+                           "unsupport_tips": "请发送 /大富翁 出价 金额"},
+            }]})
+        if keyboard and len(keyboard["content"]["rows"]) > 5:
+            raise ValueError("按钮超过 QQ 的五行限制")
         payload: dict[str, Any] = {
             "group_openid": self.group_id,
             "msg_type": 2,
@@ -197,8 +225,11 @@ class QQOfficialIO:
 
     @staticmethod
     def _rows(game: Any, choices: list[Choice]) -> list[Any]:
-        if len(choices) > 10:
-            raise ValueError("按钮选项过多，请分页显示")
+        choices = [choice for choice in choices
+                   if choice.data.get("op") != "confirm_end" and not
+                   (choice.data.get("op") == "query" and choice.data.get("cmd") in {"状态", "地图"})]
+        if len(choices) > 6:
+            raise ValueError("操作选项过多，请分页显示")
         buttons = []
         for index, choice in enumerate(choices):
             data = {"g": game.group_id, "n": game.game_id, "t": game.phase_token, **choice.data}
@@ -214,14 +245,13 @@ class QQOfficialIO:
     async def group(self, message: str | list[dict[str, Any]], *, menu: str | None = None) -> None:
         components = self._components(message)
         rows = self._rows(self.game, menu_choices(self.game, menu)) if menu and self.game else []
-        await self._send_markdown(components + rows, join_input=menu == "lobby")
+        await self._send_markdown(components + rows, join_input=menu == "lobby",
+                                  auction_input=menu == "auction")
 
     async def send_options(self, title: str, choices: list[Choice]) -> None:
         if not self.game:
             raise RuntimeError("QQ official game is not bound")
-        components = [Comp.Plain(title + "\n"),
-                      Comp.At(qq=str(self.event.get_sender_id())),
-                      Comp.Plain(" 请在下方选择。")]
+        components = [Comp.At(qq=str(self.event.get_sender_id())), Comp.Plain(" " + title)]
         rows = self._rows(self.game, choices)
         await self._send_markdown(components + rows)
 
@@ -230,14 +260,16 @@ class QQOfficialIO:
                       Comp.Plain(" 点「填入报价」，在输入框末尾只补金额数字，然后发送。")]
         await self._send_markdown(components, amount_input=(token, user_id))
 
-    async def _send_image_markdown(self, data: bytes, components: list[Any]) -> None:
+    async def _send_image_markdown(self, data: bytes, components: list[Any],
+                                   *, auction_input: bool = False) -> None:
         # Capture the event/API once so upload, reply reference and cleanup agree.
         event = self.event
         api = event.bot.api
         image_id, reference, width, height = await self.materials.upload(api, data)
         try:
             image = Comp.Plain(f"![大富翁 #{width}px #{height}px]({reference})\n\n")
-            await self._send_markdown([image, *components], verify_images=True, reply_event=event)
+            await self._send_markdown([image, *components], verify_images=True, reply_event=event,
+                                      auction_input=auction_input)
         finally:
             await self.materials.cleanup(api, image_id)
 
@@ -246,7 +278,7 @@ class QQOfficialIO:
         components = self._components(message)
         if menu and self.game:
             components.extend(self._rows(self.game, menu_choices(self.game, menu)))
-        await self._send_image_markdown(board, components)
+        await self._send_image_markdown(board, components, auction_input=menu == "auction")
 
     async def image(self, data: bytes) -> None:
         await self._send_image_markdown(data, [])

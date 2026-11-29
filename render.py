@@ -20,8 +20,8 @@ INK = "#20313b"
 MUTED = "#4f626d"
 PAPER = "#eef3f4"
 COLORS = {
-    "coral": "#ec6559", "amber": "#e6a12b", "lime": "#80b93e",
-    "teal": "#169d9c", "blue": "#427fd1", "violet": "#9b65be",
+    "coral": "#e53935", "amber": "#ffc107", "lime": "#169b45",
+    "teal": "#00bcd4", "blue": "#2444d6", "violet": "#9824bd",
 }
 TOKENS = ["#dc463b", "#1879c7", "#268044", "#914ab5", "#ca7109", "#344c5b"]
 TILE_X0, TILE_Y0 = 90, 85
@@ -200,13 +200,15 @@ def _phase_status(game: Game) -> tuple[str, str]:
 
 
 def _asset_badges(draw: ImageDraw.ImageDraw, game: Game,
-                  user_id: str, x: int, y: int, right: int, *, paint: bool = True) -> int:
+                  user_id: str, x: int, y: int, right: int, *, paint: bool = True, scale: float = 1.0) -> int:
     owned = [(index, deed) for index, deed in game.deeds.items() if deed.owner == user_id]
     if not owned:
         if paint:
             draw.text((x, y), "暂无地产", font=_font(18), fill=MUTED)
         return 24
     start_x, start_y = x, y
+    label_font, detail_font = _font(round(16 * scale)), _font(round(14 * scale))
+    step, box_height = round(50 * scale), round(43 * scale)
     for index, deed in owned:
         tile = BOARD[index]
         suffix = " · 酒店" if deed.buildings == 5 else f" · 房{deed.buildings}" if deed.buildings else ""
@@ -224,19 +226,19 @@ def _asset_badges(draw: ImageDraw.ImageDraw, game: Game,
                 detail = f"{deed.acquisition_method}花 ¥{deed.acquisition_price}"
         else:
             detail = deed.acquisition_method or "来源未记录"
-        width = max(draw.textbbox((0, 0), label, font=_font(16))[2],
-                    draw.textbbox((0, 0), detail, font=_font(14))[2]) + 23
+        width = max(draw.textbbox((0, 0), label, font=label_font)[2],
+                    draw.textbbox((0, 0), detail, font=detail_font)[2]) + round(23 * scale)
         if x + width > right:
-            x, y = start_x, y + 50
+            x, y = start_x, y + step
         if paint:
             fill = "#ffe4df" if deed.mortgaged else "#eef3f5"
-            draw.rounded_rectangle((x, y, x + width, y + 43), radius=3,
+            draw.rounded_rectangle((x, y, x + width, y + box_height), radius=3,
                                    fill=fill, outline="#bccbd1", width=1)
-            draw.rectangle((x + 2, y + 2, x + 7, y + 41), fill=COLORS.get(tile.color, "#506874"))
-            draw.text((x + 13, y + 1), label, font=_font(16), fill=INK)
-            draw.text((x + 13, y + 23), detail, font=_font(14), fill=MUTED)
-        x += width + 7
-    return y - start_y + 43
+            draw.rectangle((x + 2, y + 2, x + 7, y + box_height - 2), fill=COLORS.get(tile.color, "#506874"))
+            draw.text((x + 13, y + 1), label, font=label_font, fill=INK)
+            draw.text((x + 13, y + round(23 * scale)), detail, font=detail_font, fill=MUTED)
+        x += width + round(7 * scale)
+    return y - start_y + box_height
 
 
 def render_board(game: Game) -> bytes:
@@ -320,12 +322,17 @@ def render_board(game: Game) -> bytes:
     left, right = inner_left, inner_right
     badge_x, badge_right = left + 405, right - 34
     probe = ImageDraw.Draw(Image.new("RGB", (1, 1)))
-    row_heights = [max(136, 60 + _asset_badges(probe, game, user_id, badge_x, 0,
-                                                badge_right, paint=False))
-                   for user_id in game.order]
-    panel_height = 212 + sum(row_heights)
-    top = (inner_top + inner_bottom - panel_height) // 2
-    bottom = top + panel_height
+    top, bottom = inner_top, inner_bottom
+    available = bottom - top - 212
+    asset_scale = 1.0
+    for candidate in (1.0, 0.95, 0.9, 0.85, 0.8):
+        asset_scale = candidate
+        row_heights = [max(136, 60 + _asset_badges(probe, game, user_id, badge_x, 0,
+                           badge_right, paint=False, scale=candidate)) for user_id in game.order]
+        if sum(row_heights) <= available:
+            break
+    extra, remainder = divmod(max(0, available - sum(row_heights)), len(row_heights))
+    row_heights = [height + extra + (n < remainder) for n, height in enumerate(row_heights)]
     draw.rounded_rectangle((left, top, right, bottom), radius=9, fill="white")
     draw.rounded_rectangle((left, top, right, top + 126), radius=9, fill=INK)
     draw.rectangle((left, top + 114, right, top + 126), fill=INK)
@@ -333,7 +340,7 @@ def render_board(game: Game) -> bytes:
     draw.text((left + 36, top + 17), f"大富翁 · 第 {game.round_no or 0} 轮",
               font=_font(43), fill="white")
     _paste_icon(image, "dice", right - 112, top + 17, 64)
-    heading = f"{phase}｜{detail}"
+    heading = f"{phase} · {detail}"
     draw.text((left + 38, top + 77), heading,
               font=_fit(draw, heading, right - left - 180, 22), fill="#e6f0f2")
     draw.text((left + 34, top + 141), "玩家位置 · 现金 · 总资产 · 地产明细",
@@ -368,7 +375,7 @@ def render_board(game: Game) -> bytes:
         owned_count = sum(deed.owner == user_id for deed in game.deeds.values())
         draw.text((badge_x, y + 13), f"地产 {owned_count} 处",
                   font=_font(18), fill=MUTED)
-        _asset_badges(draw, game, user_id, badge_x, y + 43, badge_right)
+        _asset_badges(draw, game, user_id, badge_x, y + 43, badge_right, scale=asset_scale)
         y += row_height
     return _png(image)
 

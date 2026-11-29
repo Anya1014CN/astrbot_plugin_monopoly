@@ -107,8 +107,7 @@ class MonopolyPlugin(star.Star):
             "规则与文字指令：/大富翁 帮助"
         )
 
-    @staticmethod
-    def _reply(event: AstrMessageEvent, message: str):
+    def _reply(self, event: AstrMessageEvent, message: str):
         if not event.get_group_id() or not event.get_sender_id():
             return event.plain_result(message)
         components = []
@@ -117,7 +116,14 @@ class MonopolyPlugin(star.Star):
                 components.append(Comp.At(qq=part["data"]["qq"]))
             else:
                 components.append(Comp.Plain(part["data"]["text"]))
-        return event.chain_result(components)
+        if self._official(event):
+            from .qqofficial import utility_rows
+            components.extend(utility_rows(str(event.get_group_id()),
+                                           self.manager.games.get(str(event.get_group_id()))))
+        result = event.chain_result(components)
+        if self._official(event):
+            result.use_markdown_ = True
+        return result
 
     @filter.command("大富翁")
     async def monopoly(self, event: AstrMessageEvent):
@@ -144,7 +150,7 @@ class MonopolyPlugin(star.Star):
             else:
                 result = f"大富翁操作失败：{describe_error(exc)}。本群尚未创建游戏。"
         if result:
-            yield (event.plain_result(result) if result in {self._help(), trade_help()}
+            yield (event.plain_result(result) if not self._official(event) and result in {self._help(), trade_help()}
                    else self._reply(event, result))
 
     async def _dispatch(self, event: AstrMessageEvent) -> str:
@@ -246,9 +252,9 @@ class MonopolyPlugin(star.Star):
             if data.get("g") != group_id:
                 return "这枚按钮来自其他群，请在本群重新打开游戏菜单。"
             return await self._create_game(event)
+        if data.get("g") != group_id:
+            return "这枚按钮来自其他群。"
         game = self.manager.games.get(group_id)
-        if data.get("g") != group_id or not game or data.get("n") != game.game_id:
-            return "这枚按钮属于已结束的对局，请查看最新游戏消息。"
         operation = data.get("op")
         if operation == "query":
             if data.get("cmd") == "地图":
@@ -256,7 +262,25 @@ class MonopolyPlugin(star.Star):
             if data.get("cmd") == "状态":
                 return await self.manager.status(group_id, user_id)
             return "无效的查询按钮。"
-        if data.get("t") != game.phase_token:
+        if operation == "cancel":
+            return "已取消结束操作。"
+        if not game:
+            return "本群没有进行中的大富翁游戏。"
+        if data.get("n") is not None and data.get("n") != game.game_id:
+            return "这枚按钮属于已结束的对局，请查看最新游戏消息。"
+        if operation in {"confirm_end", "end"}:
+            if not self._authorized(event, "end"):
+                return "你没有结束游戏的权限。"
+            if operation == "end":
+                if data.get("n") != game.game_id:
+                    return "结束确认已过期，请重新确认。"
+                return await self.manager.end(group_id, user_id)
+            await game.io.send_options("确定要结束本群大富翁吗？", [
+                Choice("确认结束", {"op": "end"}, "danger"),
+                Choice("继续游戏", {"op": "cancel"}),
+            ])
+            return ""
+        if data.get("n") != game.game_id or data.get("t") != game.phase_token:
             return "游戏已经进入下一阶段，请使用最新消息中的按钮。"
         if operation == "join":
             return "请点击最新报名消息中的「加入游戏」按钮。"
@@ -264,18 +288,6 @@ class MonopolyPlugin(star.Star):
             return await self.manager.leave(group_id, user_id)
         if operation == "start":
             return await self.manager.start(group_id, user_id)
-        if operation in {"confirm_end", "end"}:
-            if not self._authorized(event, "end"):
-                return "你没有结束游戏的权限。"
-            if operation == "end":
-                return await self.manager.end(group_id, user_id)
-            await game.io.send_options("确定要结束本群大富翁吗？", [
-                Choice("确认结束", {"op": "end"}, "danger"),
-                Choice("继续游戏", {"op": "cancel"}),
-            ])
-            return ""
-        if operation == "cancel":
-            return "已取消结束操作。"
         if operation == "command":
             command = data.get("cmd")
             args = data.get("args", [])
@@ -311,7 +323,7 @@ class MonopolyPlugin(star.Star):
                                                        take if isinstance(take, int) else None,
                                                        game.phase_token)
                 direction = ("我补" if mode == "swap_pay" else "对方补" if mode == "swap_receive"
-                             else "我出价" if mode == "buy" else "对方出价")
+                             else "你支付" if mode == "buy" else "你收取")
                 detail = f"与 {game.players[target].name} 交易 {tile:02d} {tile_label(BOARD[tile])}"
                 if mode.startswith("swap"):
                     detail += f" 换 {take:02d} {tile_label(BOARD[take])}"

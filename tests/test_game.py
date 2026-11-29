@@ -139,10 +139,12 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.manager.status("100", "2"), "")
         status = self.io.messages[-1]
         text = "".join(part["data"]["text"] for part in status if part["type"] == "text")
-        self.assertIn("03 花园街（琥珀橙）", text)
-        self.assertIn("现金 ¥1234", text)
+        self.assertIn("03 花园街（黄）", text)
+        self.assertIn("\n现金 ¥1234", text)
+        self.assertNotIn("｜", text)
+        self.assertNotIn("|", text)
         self.assertIn("总资产 ¥", text)
-        self.assertIn("地产 4 处（珊瑚红×2、琥珀橙×1、铁路×1）", text)
+        self.assertIn("地产 4 处（红×2、黄×1、铁路×1）", text)
         self.assertNotIn("晨光路", text)
 
     async def test_even_building_allows_four_houses_then_hotel(self):
@@ -568,7 +570,7 @@ class BoundaryTests(unittest.IsolatedAsyncioTestCase):
             text = "".join(segment["data"]["text"] for segment in message[1:]
                            if segment["type"] == "text")
             self.assertIn("掷出 3", text)
-            self.assertIn("花园街（琥珀橙）", text)
+            self.assertIn("花园街（黄）", text)
         finally:
             await manager.shutdown()
 
@@ -604,7 +606,7 @@ class BoundaryTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await manager.shutdown()
 
-    async def test_qq_price_button_uses_current_game_price(self):
+    async def test_qq_trade_prices_are_user_input_not_suggestions(self):
         from astrbot_plugin_monopoly.engine import Game, Player
 
         game = Game("g", FakeIO(), Settings(player_count=2),
@@ -614,8 +616,9 @@ class BoundaryTests(unittest.IsolatedAsyncioTestCase):
         title, choices = wizard_choices(game, "1", {
             "op": "nav", "step": "price", "to": "2", "mode": "buy", "tile": 1,
         })
-        self.assertIn("自填金额", title)
-        self.assertIn("¥130", [choice.label for choice in choices])
+        self.assertIn("请输入交易金额", title)
+        self.assertIn("输入金额", [choice.label for choice in choices])
+        self.assertFalse(any("¥" in choice.label for choice in choices))
 
     async def test_build_menu_only_shows_currently_legal_properties(self):
         from astrbot_plugin_monopoly.engine import Game, Player, building_restriction
@@ -624,6 +627,15 @@ class BoundaryTests(unittest.IsolatedAsyncioTestCase):
                     {"1": Player("1", "玩家一"), "2": Player("2", "玩家二")}, ["1", "2"])
         game.phase = "manage"
         data = {"op": "nav", "step": "deeds", "cmd": "建房"}
+
+        def all_build_choices():
+            page, result = data, set()
+            while True:
+                _, choices = wizard_choices(game, "1", page)
+                result.update(int(c.data["args"][0]) for c in choices if c.data.get("op") == "command")
+                page = next((c.data for c in choices if c.label == "下一页"), None)
+                if page is None:
+                    return result
 
         game.deeds[1].owner = "1"
         title, choices = wizard_choices(game, "1", data)
@@ -634,13 +646,13 @@ class BoundaryTests(unittest.IsolatedAsyncioTestCase):
             game.deeds[index].owner = "1"
         game.deeds[5].owner = "1"  # Railroad is owned, but cannot have houses.
         title, choices = wizard_choices(game, "1", data)
-        self.assertIn("只显示当前可建造", title)
-        self.assertEqual({int(choice.data["args"][0]) for choice in choices if choice.data.get("cmd") == "建房"},
+        self.assertEqual(title, "请选择要建房的地产。")
+        self.assertEqual(all_build_choices(),
                          set(color_group("coral")))
 
         game.deeds[1].buildings = 1
         _, choices = wizard_choices(game, "1", data)
-        self.assertEqual({int(choice.data["args"][0]) for choice in choices if choice.data.get("cmd") == "建房"},
+        self.assertEqual(all_build_choices(),
                          set(color_group("coral")) - {1})
         self.assertEqual(building_restriction(game, "1", 1), "同色地产须均衡建造。")
 
@@ -726,7 +738,7 @@ class BoundaryTests(unittest.IsolatedAsyncioTestCase):
         game.phase = "buy"
         self.assertIn("购买地产", [choice.label for choice in menu_choices(game, "buy")])
         game.phase = "auction"
-        self.assertIn("出价¥10", [choice.label for choice in menu_choices(game, "auction")])
+        self.assertEqual([choice.label for choice in menu_choices(game, "auction")], ["弃拍"])
         game.phase = "manage"
         self.assertIn("交易", [choice.label for choice in menu_choices(game, "manage")])
         game.phase = "trade"
@@ -765,9 +777,9 @@ class BoundaryTests(unittest.IsolatedAsyncioTestCase):
         title, choices = wizard_choices(game, "1", {
             "op": "nav", "step": "swap_price", "to": "2", "mode": "swap", "tile": 1, "take": 9,
         })
-        self.assertIn("预填命令末尾补金额", title)
-        self.assertIn("自填我补", [choice.label for choice in choices])
-        self.assertIn("我补¥100", [choice.label for choice in choices])
+        self.assertIn("金额由你输入", title)
+        self.assertIn("输入我补金额", [choice.label for choice in choices])
+        self.assertFalse(any("¥" in choice.label for choice in choices))
 
     async def test_onebot_cq_fallback_keeps_real_mentions(self):
         class Bot:
@@ -842,6 +854,27 @@ class BoundaryTests(unittest.IsolatedAsyncioTestCase):
             self.assertGreaterEqual(len(colors), 6)
             x, y, _, _ = _tile_rect(1)
             self.assertEqual(image.getpixel((x + 2, y + 65)), (220, 70, 59))
+
+    async def test_center_panel_fills_fixed_bounds_with_two_or_six_players(self):
+        from astrbot_plugin_monopoly.engine import Game, Player
+        from astrbot_plugin_monopoly.render import INK
+        ink = tuple(int(INK[i:i+2], 16) for i in (1, 3, 5))
+        left, top, right, bottom = CENTER_RECT
+        for count in (2, 6):
+            players = {str(i): Player(str(i), f"玩家{i}") for i in range(count)}
+            game = Game("g", FakeIO(), Settings(player_count=count), players, list(players))
+            game.phase = "manage"
+            with Image.open(io.BytesIO(render_board(game))) as image:
+                self.assertEqual(image.getpixel(((left+right)//2, top+30)), ink)
+                self.assertEqual(image.getpixel(((left+right)//2, bottom-2)), (255, 255, 255))
+
+    async def test_property_color_names_are_short_and_palette_is_distinct(self):
+        from astrbot_plugin_monopoly.board import COLOR_NAMES
+        from astrbot_plugin_monopoly.render import COLORS
+        self.assertEqual(set(COLOR_NAMES.values()), set("红黄绿青蓝紫"))
+        rgb = [tuple(int(c[i:i+2], 16) for i in (1,3,5)) for c in COLORS.values()]
+        self.assertTrue(all(sum((x-y)**2 for x,y in zip(a,b)) > 100**2
+                            for i,a in enumerate(rgb) for b in rgb[i+1:]))
 
     async def test_board_tiles_share_one_size_and_clear_the_center(self):
         rects = [_tile_rect(tile.index) for tile in BOARD]

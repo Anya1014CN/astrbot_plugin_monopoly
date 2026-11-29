@@ -16,6 +16,9 @@ from .errors import describe_error
 from .events import CARDS
 
 LOG = logging.getLogger(__name__)
+PHASE_NAMES = {"lobby": "报名", "roll": "等待掷骰", "buy": "等待购地", "auction": "竞拍",
+               "manage_prompt": "选择经营", "manage": "经营", "trade": "交易确认",
+               "debt": "欠款自救", "finished": "已结束"}
 
 
 class GameIO(Protocol):
@@ -160,6 +163,7 @@ class Game:
     round_no: int = 0
     turn_index: int = 0
     pending_tile: int | None = None
+    auction_id: str = ""
     auction_deadline: float = 0
     auction_extensions: int = 0
     bids: dict[str, int] = field(default_factory=dict)
@@ -604,7 +608,7 @@ class GameManager:
                 return (f"报名中：{len(game.players)}/{game.settings.player_count} 人；"
                         "至少 2 人后房主可发送 /大富翁 开始。")
             parts: list[str | Player] = [
-                f"第 {game.round_no} 轮，阶段：{game.phase}。当前玩家：",
+                f"第 {game.round_no} 轮，阶段：{PHASE_NAMES.get(game.phase, '进行中')}。当前玩家：",
                 game.players[game.current_id], "。\n玩家状态："]
             for player_id in game.order:
                 player = game.players[player_id]
@@ -618,10 +622,11 @@ class GameManager:
                         colors.append(f"{label}×{count}")
                 condition = "已破产" if player.bankrupt else "监狱中" if player.jailed else "正常"
                 summary = "、".join(colors) if colors else "无"
-                parts.extend(("\n", player,
-                              f"｜{player.position:02d} {tile_label(BOARD[player.position])}"
-                              f"｜现金 ¥{player.cash}｜总资产 ¥{game.net_worth(player_id)}"
-                              f"｜地产 {len(owned)} 处（{summary}）｜{condition}｜免出狱卡 {len(player.jail_cards)} 张"))
+                parts.extend(("\n\n", player,
+                              f"\n位置：{player.position:02d} {tile_label(BOARD[player.position])}"
+                              f"\n现金 ¥{player.cash}\n总资产 ¥{game.net_worth(player_id)}"
+                              f"\n地产 {len(owned)} 处（{summary}）\n状态：{condition}"
+                              f"\n免出狱卡 {len(player.jail_cards)} 张"))
             if await self._say(game, player_message(*parts), target=requester_id):
                 return ""
             return (f"第 {game.round_no} 轮，阶段：{game.phase}；"
@@ -739,7 +744,7 @@ class GameManager:
             return "请点「经营」进入完整操作，或等待自动结束回合。"
         if game.phase == "manage":
             return await self._manage_action(game, user_id, command, args, target)
-        return f"当前阶段为 {game.phase}，此时不能执行 {command}。"
+        return f"当前阶段为 {PHASE_NAMES.get(game.phase, '进行中')}，此时不能执行 {command}。"
 
     async def _use_jail_card(self, game: Game) -> str:
         player = game.players[game.current_id]
@@ -979,34 +984,70 @@ class GameManager:
         await self._manage(game)
         return ""
 
+    def _auction_highest(self, game: Game) -> tuple[int, str | None]:
+        valid = [(amount, user) for user, amount in game.bids.items()
+                 if user in game.active() and user not in game.withdrawn
+                 and game.players[user].cash >= amount]
+        return max(valid, key=lambda item: item[0]) if valid else (0, None)
+
+    def _auction_decided(self, game: Game) -> bool:
+        high, leader = self._auction_highest(game)
+        challengers = [user for user in game.active()
+                       if user not in game.withdrawn and user != leader
+                       and game.players[user].cash >= high + 10]
+        # A lone unbid participant must still submit a price; never give away the deed.
+        return not challengers if leader is not None else not any(
+            user not in game.withdrawn and game.players[user].cash >= 10 for user in game.active())
+
     async def _start_auction(self, game: Game) -> None:
         game.bids.clear()
         game.withdrawn.clear()
+        game.auction_id = secrets.token_hex(4)
         game.auction_deadline = self.clock() + game.settings.auction_seconds
         game.auction_extensions = 0
         self._phase(game, "auction", game.settings.auction_seconds)
         tile = BOARD[game.pending_tile]
-        prompt = (f"{tile_label(tile)} 开始竞拍。请选择下方出价或弃拍；最低 ¥10，每次至少加 ¥10，"
-                  f"{game.settings.auction_seconds} 秒后结算；最后 5 秒有效出价延长 5 秒，最多 3 次。"
+        if self._auction_decided(game):
+            await self._finish_auction(game)
+            return
+        prompt = (f"{tile_label(tile)} 开始竞拍。点击「输入出价」，补金额后发送；可点「弃拍」。"
                   if getattr(game.io, "interactive_buttons", False) else
-                  f"{tile_label(tile)} 开始竞拍。所有在场玩家可发送 /大富翁 出价 100（示例金额），"
-                  f"或 /大富翁 弃拍。最低 ¥10，每次至少加 ¥10；{game.settings.auction_seconds} 秒后结算。最后 5 秒有效出价延长 5 秒，最多 3 次。")
-        await self._say(game, prompt,
-                        menu="auction")
+                  f"{tile_label(tile)} 开始竞拍。出价：/大富翁 出价 100；弃拍：/大富翁 弃拍。")
+        prompt += (f"最低 ¥10，每次至少加 ¥10；{game.settings.auction_seconds} 秒后结算。"
+                   "只剩一位有效出价者时立即成交；领先者不能撤价。"
+                   "最后 5 秒有效出价延长 5 秒，最多 3 次。")
+        await self._say(game, prompt, menu="auction")
 
     async def _bid(self, game: Game, user_id: str, args: list[str]) -> str:
         if game.phase != "auction":
             return "当前没有竞拍。"
+        if self.clock() >= game.auction_deadline:
+            await self._finish_auction(game)
+            return "竞拍时间已到，本次出价未提交。"
+        if len(args) == 2:
+            token, amount_text = args
+            if token != game.auction_id:
+                return "这条出价属于上一场拍卖，请点击当前拍卖的「输入出价」。"
+        elif len(args) == 1:
+            amount_text = args[0]
+        else:
+            return "请填写整数金额，例如：/大富翁 出价 100。"
         if user_id in game.withdrawn:
             return "你已退出本次竞拍。"
-        if len(args) != 1 or not args[0].isdecimal():
-            return "请输入整数出价，例如：/大富翁 出价 100。"
-        amount = int(args[0])
-        minimum = max(game.bids.values(), default=0) + 10
+        high, leader = self._auction_highest(game)
+        if user_id == leader:
+            return "你当前领先，无需重复出价。"
+        if not amount_text.isdecimal():
+            return "出价须为整数，例如：/大富翁 出价 100。"
+        amount = int(amount_text)
+        minimum = high + 10
         if amount < minimum or amount > game.players[user_id].cash:
             return f"本次出价至少 ¥{minimum}，且不能超过当前现金。"
         game.bids[user_id] = amount
         self._touch(game)
+        if self._auction_decided(game):
+            await self._finish_auction(game)
+            return ""
         remaining = game.auction_deadline - self.clock()
         extra = ""
         if 0 < remaining <= 5 and game.auction_extensions < 3:
@@ -1014,27 +1055,40 @@ class GameManager:
             game.auction_deadline += 5
             self._phase(game, "auction", game.auction_deadline - self.clock())
             extra = f" 临近结束，竞拍延长 5 秒（{game.auction_extensions}/3）。"
-        await self._say(game, player_message(game.players[user_id], f" 出价 ¥{amount}。" + extra), menu="auction",
-                        target=user_id)
+        await self._say(game, player_message(game.players[user_id],
+            f" 出价 ¥{amount}，当前领先；下一口至少 ¥{amount + 10}。" + extra), menu="auction")
         return ""
 
     async def _withdraw(self, game: Game, user_id: str) -> str:
         if game.phase != "auction":
             return "当前没有竞拍。"
+        if self.clock() >= game.auction_deadline:
+            await self._finish_auction(game)
+            return "竞拍时间已到，已完成结算。"
+        if user_id in game.withdrawn:
+            return "你已退出本次竞拍。"
+        _, leader = self._auction_highest(game)
+        if user_id == leader:
+            return "你当前领先，不能撤回已经提交的出价。"
         game.withdrawn.add(user_id)
         game.bids.pop(user_id, None)
         self._touch(game)
-        await self._say(game, player_message(game.players[user_id], " 退出本次竞拍。"))
-        if all(p in game.withdrawn for p in game.active() if p not in game.bids):
+        decided = self._auction_decided(game)
+        await self._say(game, player_message(game.players[user_id], " 已弃拍。"),
+                        menu=None if decided else "auction")
+        if decided:
             await self._finish_auction(game)
         return ""
 
     async def _finish_auction(self, game: Game) -> None:
+        if game.phase != "auction" or game.pending_tile is None:
+            return
+        self._cancel(game.phase_task)
         index = game.pending_tile
-        assert index is not None
         tile = BOARD[index]
         valid = [(amount, user_id) for user_id, amount in game.bids.items()
-                 if not game.players[user_id].bankrupt and game.players[user_id].cash >= amount]
+                 if user_id in game.active() and user_id not in game.withdrawn
+                 and game.players[user_id].cash >= amount]
         if valid:
             amount, winner = max(valid, key=lambda item: item[0])
             game.players[winner].cash -= amount
@@ -1048,6 +1102,7 @@ class GameManager:
         else:
             await self._say(game, f"{tile_label(tile)} 无人出价，仍归银行。")
         game.pending_tile = None
+        game.auction_id = ""
         game.bids.clear()
         game.withdrawn.clear()
         if game.bankruptcy_auction:
@@ -1063,7 +1118,7 @@ class GameManager:
         self._phase(game, "manage", game.settings.choice_seconds)
         if getattr(game.io, "interactive_buttons", False):
             await self._say(game, at_message(game.current_id,
-                "进入经营阶段。请选择下方按钮管理地产、交易或结束回合。"), menu="manage")
+                "请选择经营操作，完成后结束回合。"), menu="manage")
             return
         await self._say(game, at_message(game.current_id,
             "进入经营阶段。以下编号和金额只是例子，请按地图选地：\n"
@@ -1108,8 +1163,7 @@ class GameManager:
             player.cash -= tile.house_cost
             deed.buildings += 1
             detail = "酒店" if deed.buildings == 5 else f"{deed.buildings} 栋房屋"
-            message = (f" 在 {tile_label(tile)} 建成{detail}，支付 ¥{tile.house_cost}。"
-                       "同色组需轮流建造；每块地最多四栋房屋，再建一次升级为酒店。")
+            message = f" 在 {tile_label(tile)} 建成{detail}，支付 ¥{tile.house_cost}。"
         elif command == "卖房":
             if not group or deed.buildings == 0:
                 return "此地块没有可出售建筑。"
@@ -1201,7 +1255,7 @@ class GameManager:
         elif len(args) == 1 and len(args[0]) > 8:
             token, amount = args[0][:8], args[0][8:]
         else:
-            return "请点击「自填金额」按钮，再在预填命令末尾输入金额。"
+            return "请点击「输入金额」，在预填命令末尾补金额后发送。"
         draft = game.trade_drafts.get(token)
         if not draft or draft.user_id != user_id or draft.phase_token != game.phase_token:
             return "报价按钮已过期，请重新选择交易对象和地产。"

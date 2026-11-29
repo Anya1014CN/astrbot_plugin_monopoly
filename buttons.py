@@ -48,12 +48,7 @@ def menu_choices(game: Game, menu: str) -> list[Choice]:
             _query("地图", "地图"),
         ]
     if menu == "auction":
-        minimum = max(game.bids.values(), default=0) + 10
-        choices = [_command(f"出价¥{minimum + offset}", "出价", str(minimum + offset),
-                            style="primary" if offset == 0 else "default")
-                   for offset in (0, 40, 90)]
-        choices.extend((_command("弃拍", "弃拍"), _query("地图", "地图")))
-        return choices
+        return [_command("弃拍", "弃拍")]
     if menu == "manage_prompt":
         return [
             _command("进入经营", "经营", style="primary"),
@@ -107,15 +102,15 @@ def _page(choices: list[Choice], data: dict[str, Any], back: Choice) -> list[Cho
     page = data.get("page", 0)
     if not isinstance(page, int) or page < 0:
         raise ValueError("无效的按钮页码")
-    start = page * 7
+    start = page * 3
     if start >= len(choices) and page:
         raise ValueError("按钮页面已过期，请重新选择")
-    visible = choices[start:start + 7]
+    visible = choices[start:start + 3]
     base = {key: value for key, value in data.items()
             if key in {"op", "step", "cmd", "to", "mode", "tile", "take"}}
     if page:
         visible.append(Choice("上一页", {**base, "page": page - 1}))
-    if start + 7 < len(choices):
+    if start + 3 < len(choices):
         visible.append(Choice("下一页", {**base, "page": page + 1}))
     visible.append(back)
     return visible
@@ -145,13 +140,13 @@ def wizard_choices(game: Game, user_id: str, data: dict[str, Any]) -> tuple[str,
             if not choices:
                 return ("当前没有可建房的地产。需要拥有未抵押的同色整组、均衡建造、"
                         "未到酒店上限，并有足够现金。"), []
-            title = "选择要建房的地产。这里只显示当前可建造的地块，点击后会扣除建造费用。"
+            title = "请选择要建房的地产。"
         else:
-            title = f"选择要{command}的地产；不符合规则时机器人会说明原因。"
+            title = f"请选择要{command}的地产。"
         return title, _page(choices, data, Choice("返回经营", {"op": "nav", "step": "root"}))
     if step == "target":
         others = [p for p in game.active() if p != user_id]
-        return ("选择要交易的玩家",
+        return ("请选择交易玩家。",
                 [Choice(game.players[p].name[:10], {"op": "nav", "step": "mode", "to": p})
                  for p in others] + [Choice("返回经营", {"op": "nav", "step": "root"})])
     target = data.get("to")
@@ -161,7 +156,7 @@ def wizard_choices(game: Game, user_id: str, data: dict[str, Any]) -> tuple[str,
         modes = ((("卖地", "sell"), ("换地", "swap")) if game.debt else
                  (("买地", "buy"), ("卖地", "sell"), ("换地", "swap"),
                   ("索取", "request"), ("赠送", "gift")))
-        return (f"与 {game.players[target].name} 交易：选择方式",
+        return (f"请选择与 {game.players[target].name} 的交易方式。",
                 [Choice(label, {"op": "nav", "step": "asset", "to": target, "mode": mode})
                  for label, mode in modes])
     mode = data.get("mode")
@@ -179,8 +174,9 @@ def wizard_choices(game: Game, user_id: str, data: dict[str, Any]) -> tuple[str,
                 payload = {"op": "command", "cmd": "交易", "to": target,
                            "args": ["索取地块" if mode == "request" else "赠送地块", str(index)]}
             choices.append(Choice(_deed_label(index), payload))
-        return (f"选择 {owner_name} 名下可交易的地产。"
-                if choices else f"{owner_name} 暂无可交易地产；已有建筑或抵押的地不能交易。",
+        return (("请在下方选择你可交易的地产。" if owner == user_id else
+                 f"请在下方选择 {owner_name} 可交易的地产。")
+                if choices else f"{owner_name} 暂无可交易地产。",
                 _page(choices, data, Choice("返回", {"op": "nav", "step": "mode", "to": target})))
     tile = data.get("tile")
     if not isinstance(tile, int) or tile not in game.deeds:
@@ -193,36 +189,23 @@ def wizard_choices(game: Game, user_id: str, data: dict[str, Any]) -> tuple[str,
                  for i in indices], data,
                  Choice("返回", {"op": "nav", "step": "asset", "to": target, "mode": "swap"})))
     if step == "price" and mode in {"buy", "sell"}:
-        price = game.price(tile)
-        amounts = sorted({max(10, price // 2), price, price * 3 // 2, price * 2})
-        payer = user_id if mode == "buy" else target
-        choices = [Choice(f"¥{amount}", {"op": "command", "cmd": "交易", "to": target,
-                                         "args": ["买" if mode == "buy" else "卖", str(tile), str(amount)]})
-                   for amount in amounts if amount <= game.players[payer].cash]
-        return (f"{tile_label(BOARD[tile])}：可点常用金额，或点「自填金额」后只补数字发送。",
-                choices + [Choice("自填金额", {"op": "trade_input", "to": target,
-                                                "mode": mode, "tile": tile}, "primary"),
-                           Choice("返回", {"op": "nav", "step": "asset", "to": target, "mode": mode})])
+        return (f"{tile_label(BOARD[tile])}：请输入交易金额。",
+                [Choice("输入金额", {"op": "trade_input", "to": target,
+                                      "mode": mode, "tile": tile}, "primary"),
+                 Choice("返回", {"op": "nav", "step": "asset", "to": target, "mode": mode})])
     if step == "swap_price" and mode == "swap":
         take = data.get("take")
         if not isinstance(take, int) or take not in game.deeds:
             raise ValueError("地块已失效，请重新选择")
         choices = [Choice("直接交换", {"op": "command", "cmd": "交易", "to": target,
                                    "args": ["换", str(tile), str(take)]})]
-        for amount in (100, 200):
-            if game.players[user_id].cash >= amount:
-                choices.append(Choice(f"我补¥{amount}", {"op": "command", "cmd": "交易", "to": target,
-                                                    "args": ["换", str(tile), str(take), "补", str(amount)]}))
-            if game.players[target].cash >= amount:
-                choices.append(Choice(f"对方补¥{amount}", {"op": "command", "cmd": "交易", "to": target,
-                                                      "args": ["换", str(tile), str(take), "收", str(amount)]}))
         choices.extend((
-            Choice("自填我补", {"op": "trade_input", "to": target, "mode": "swap_pay",
+            Choice("输入我补金额", {"op": "trade_input", "to": target, "mode": "swap_pay",
                               "tile": tile, "take": take}, "primary"),
-            Choice("自填对方补", {"op": "trade_input", "to": target, "mode": "swap_receive",
+            Choice("输入对方补金额", {"op": "trade_input", "to": target, "mode": "swap_receive",
                                 "tile": tile, "take": take}),
         ))
         title = (f"{tile_label(BOARD[tile])} 换 {tile_label(BOARD[take])}："
-                 "点常用差价，或点自填按钮后在预填命令末尾补金额发送。")
+                 "请选择是否补差价，金额由你输入。")
         return title, choices
     raise ValueError("按钮步骤已失效，请重新打开经营菜单")

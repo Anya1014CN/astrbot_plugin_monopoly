@@ -496,13 +496,16 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
 
                 await game.io.group("经营操作", menu="manage")
                 self.assertEqual((await click("交易", "open-1"))[0], [])
-                self.assertTrue(context.sent[-1][1].chain[0].text.startswith("选择要交易的玩家"))
-                self.assertEqual(context.sent[-1][1].chain[1].qq, "open-1")
+                self.assertEqual(context.sent[-1][1].chain[0].qq, "open-1")
+                self.assertIn("请选择交易玩家", context.sent[-1][1].chain[1].text)
                 self.assertEqual((await click("玩家2", "open-1"))[0], [])
                 self.assertEqual((await click("买地", "open-1"))[0], [])
                 self.assertEqual((await click("01 晨光路", "open-1"))[0], [])
-                reply, price_button = await click("¥60", "open-1")
+                reply, price_button = await click("输入金额", "open-1")
                 self.assertEqual(reply, [])
+                native = context.payloads[-1]["keyboard"]["content"]["rows"][0]["buttons"][0]
+                command = native["action"]["data"] + "60"
+                self.assertEqual([r async for r in plugin.monopoly(OfficialEvent(command, "open-1"))], [])
                 self.assertEqual(game.phase, "trade")
                 self.assertEqual(game.trade.to_id, "open-2")
                 confirm = [component for component in context.sent[-1][1].chain
@@ -711,7 +714,8 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(game.phase, "buy")
                 self.assertEqual(len([payload for payload in context.payloads if payload["msg_type"] == 7]), 0)
                 last = context.sent[-1][1].chain
-                self.assertFalse(any(hasattr(row, "buttons") for row in last))
+                self.assertEqual({button.label for row in last if hasattr(row, "buttons") for button in row.buttons},
+                                 {"状态", "地图", "结束游戏"})
                 self.assertTrue(any("image upload failed" in getattr(component, "text", "")
                                     for component in last))
                 self.assertEqual(last[0].qq, game.current_id)
@@ -751,7 +755,8 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                 notice = context.payloads[-1]["markdown"]["content"]
                 self.assertIn("transfer rejected", notice)
                 self.assertIn("qqbot-at-user", notice)
-                self.assertNotIn("keyboard", context.payloads[-1])
+                self.assertEqual({b["label"] for row in context.payloads[-1]["keyboard"]["content"]["rows"]
+                                  for b in row["buttons"]}, {"状态", "地图", "结束游戏"})
                 self.assertEqual(game.io.materials.pending_delete, set())
                 # A fresh /地图 retries the real current board as one Markdown, not old settlement.
                 event.bot.api.post_group_message = original
@@ -789,6 +794,127 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                 await plugin.manager.map(game.group_id, "open-1")
                 self.assertEqual(context.payloads[-1]["msg_id"], "original-reference")
                 self.assertEqual(game.io.materials.pending_delete, set())
+            finally:
+                await plugin.terminate()
+                for name in names:
+                    sys.modules.pop(name, None)
+
+    async def test_common_controls_fit_all_phase_and_navigation_messages(self):
+        with patch.dict(sys.modules, _astrbot_stubs()):
+            names = ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial")
+            for name in names:
+                sys.modules.pop(name, None)
+            module = importlib.import_module(names[0])
+            context = OfficialContext()
+            plugin = module.MonopolyPlugin(context, {"player_count": 2})
+            try:
+                [r async for r in plugin.monopoly(OfficialEvent("/大富翁 创建", "open-1"))]
+                game = plugin.manager.games["group-openid"]
+                for menu in ("lobby", "roll", "buy", "auction", "manage_prompt", "debt", "manage", "trade_confirm", None):
+                    game.phase = menu or "manage"
+                    game.auction_id = "test1234"
+                    await game.io.group("测试", menu=menu)
+                    rows = context.payloads[-1]["keyboard"]["content"]["rows"]
+                    self.assertLessEqual(len(rows), 5)
+                    self.assertTrue(all(len(row["buttons"]) <= 2 for row in rows))
+                    labels = [b.get("label", b.get("render_data", {}).get("label"))
+                              for row in rows for b in row["buttons"]]
+                    for label in ("状态", "地图", "结束游戏"):
+                        self.assertEqual(labels.count(label), 1)
+                    if menu == "auction":
+                        bid = rows[0]["buttons"][0]
+                        self.assertEqual(bid["render_data"]["label"], "输入出价")
+                        self.assertFalse(bid["action"]["enter"])
+                        self.assertEqual(bid["action"]["data"], "/大富翁 出价 test1234 ")
+                        self.assertFalse(any("¥" in label for label in labels))
+                # Full property pagination reserves two rows for common controls.
+                game.phase = "manage"
+                for deed in game.deeds.values():
+                    deed.owner = "open-1"
+                from astrbot_plugin_monopoly.buttons import wizard_choices
+                data = {"op": "nav", "step": "deeds", "cmd": "抵押", "page": 1}
+                title, choices = wizard_choices(game, "open-1", data)
+                await game.io.send_options(title, choices)
+                self.assertLessEqual(len(context.payloads[-1]["keyboard"]["content"]["rows"]), 5)
+            finally:
+                await plugin.terminate()
+                for name in names:
+                    sys.modules.pop(name, None)
+
+    async def test_common_controls_survive_turn_change_but_cannot_end_new_game(self):
+        with patch.dict(sys.modules, _astrbot_stubs()):
+            names = ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial")
+            for name in names:
+                sys.modules.pop(name, None)
+            module = importlib.import_module(names[0])
+            context = OfficialContext()
+            plugin = module.MonopolyPlugin(context, {"player_count": 2})
+            try:
+                for text, sender in (("/大富翁 创建", "open-1"), ("/大富翁 加入", "open-2")):
+                    [r async for r in plugin.monopoly(OfficialEvent(text, sender))]
+                game = plugin.manager.games["group-openid"]
+                common = {"g": game.group_id, "n": game.game_id, "op": "confirm_end"}
+                plugin.manager._phase(game, "manage", 60)
+                e = OfficialEvent("", "open-1", types.SimpleNamespace(action_id="monopoly:utility", data=common))
+                self.assertEqual([r async for r in plugin.monopoly_button(e)], [])
+                end = next(b for row in context.sent[-1][1].chain if hasattr(row, "buttons")
+                           for b in row.buttons if b.label == "确认结束")
+                plugin.manager._phase(game, "roll", 2)
+                confirm = OfficialEvent("", "open-1", types.SimpleNamespace(action_id=end.id, data=end.action.data))
+                self.assertEqual([r async for r in plugin.monopoly_button(confirm)], [])
+                self.assertNotIn(game.group_id, plugin.manager.games)
+                [r async for r in plugin.monopoly(OfficialEvent("/大富翁 创建", "open-1"))]
+                stale = [r async for r in plugin.monopoly_button(e)]
+                self.assertIn("已结束", stale[0])
+                self.assertIn(game.group_id, plugin.manager.games)
+                common["op"], common["cmd"] = "query", "状态"
+                self.assertEqual([r async for r in plugin.monopoly_button(e)], [])
+            finally:
+                await plugin.terminate()
+                for name in names:
+                    sys.modules.pop(name, None)
+
+    async def test_errors_and_help_keep_common_controls(self):
+        with patch.dict(sys.modules, _astrbot_stubs()):
+            for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):
+                sys.modules.pop(name, None)
+            module = importlib.import_module("astrbot_plugin_monopoly.main")
+            OfficialContext()
+            plugin = module.MonopolyPlugin(None, {})
+            try:
+                for command in ("/大富翁 购买", "/大富翁 帮助"):
+                    result = [r async for r in plugin.monopoly(OfficialEvent(command, "open-1"))]
+                    self.assertTrue(result[0].use_markdown_)
+                    labels = {b.label for row in result[0].chain if hasattr(row, "buttons") for b in row.buttons}
+                    self.assertEqual(labels, {"状态", "地图", "结束游戏"})
+            finally:
+                await plugin.terminate()
+                for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):
+                    sys.modules.pop(name, None)
+
+    async def test_trade_property_prompt_addresses_actor_without_extra_header(self):
+        with patch.dict(sys.modules, _astrbot_stubs()):
+            names = ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial")
+            for name in names:
+                sys.modules.pop(name, None)
+            module = importlib.import_module(names[0])
+            context = OfficialContext()
+            plugin = module.MonopolyPlugin(context, {"player_count": 2})
+            try:
+                for text, sender in (("/大富翁 创建", "open-1"), ("/大富翁 加入", "open-2")):
+                    [r async for r in plugin.monopoly(OfficialEvent(text, sender))]
+                game = plugin.manager.games["group-openid"]
+                game.order, game.turn_index = ["open-1", "open-2"], 0
+                plugin.manager._phase(game, "manage", 60)
+                game.deeds[1].owner = "open-1"
+                data = {"g": game.group_id, "n": game.game_id, "t": game.phase_token,
+                        "op": "nav", "step": "asset", "mode": "sell", "to": "open-2"}
+                e = OfficialEvent("", "open-1", types.SimpleNamespace(action_id="monopoly:test", data=data))
+                self.assertEqual([r async for r in plugin.monopoly_button(e)], [])
+                chain = context.sent[-1][1].chain
+                self.assertEqual(chain[0].qq, "open-1")
+                self.assertEqual(chain[1].text, " 请在下方选择你可交易的地产。")
+                self.assertNotIn("名下", chain[1].text)
             finally:
                 await plugin.terminate()
                 for name in names:

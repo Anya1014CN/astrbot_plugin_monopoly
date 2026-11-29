@@ -251,7 +251,7 @@ class ProgressionTests(unittest.IsolatedAsyncioTestCase):
         original = g.auction_deadline
         for i in range(4):
             self.now = g.auction_deadline - 1
-            await self.manager.action("g", "b", "出价", [str(10 * (i+1))])
+            await self.manager.action("g", ["a", "b", "a", "b"][i], "出价", [str(10 * (i+1))])
         self.assertEqual(g.auction_extensions, 3)
         self.assertEqual(g.auction_deadline, original + 15)
         self.assertIn("延长 5 秒", self.words())

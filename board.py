@@ -52,8 +52,8 @@ BOARD = load_board()
 RAIL_INDICES = tuple(tile.index for tile in BOARD if tile.kind == "rail")
 
 COLOR_NAMES = {
-    "coral": "珊瑚红", "amber": "琥珀橙", "lime": "草绿",
-    "teal": "蓝绿", "blue": "蓝色", "violet": "紫色",
+    "coral": "红", "amber": "黄", "lime": "绿",
+    "teal": "青", "blue": "蓝", "violet": "紫",
 }
 
 
