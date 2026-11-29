@@ -16,6 +16,7 @@ from .errors import describe_error
 from .events import CARDS
 
 LOG = logging.getLogger(__name__)
+RUNNING_PHASES = frozenset({"roll", "buy", "auction", "manage_prompt", "manage", "trade", "debt"})
 PHASE_NAMES = {"lobby": "报名", "roll": "等待掷骰", "buy": "等待购地", "auction": "竞拍",
                "manage_prompt": "选择经营", "manage": "经营", "trade": "交易确认",
                "debt": "欠款自救", "finished": "已结束"}
@@ -240,6 +241,7 @@ class GameManager:
     def _close(self, game: Game) -> None:
         self._cancel(game.phase_task)
         self._cancel(game.idle_task)
+        game.phase = "finished"
         if self.games.get(game.group_id) is game:
             del self.games[game.group_id]
 
@@ -416,10 +418,11 @@ class GameManager:
             async with self.lock:
                 if (self.games.get(game.group_id) is game and
                         self.clock() - game.last_activity >= game.settings.inactivity_minutes * 60):
+                    notice = ("报名房间因长时间无人有效操作，已自动取消。" if game.phase == "lobby" else
+                              "本群大富翁因长时间无人有效操作，已自动结束。")
                     self._close(game)
                     try:
-                        await game.io.group(addressed_message(
-                            "本群大富翁因长时间无人有效操作，已自动结束。", game.current_id))
+                        await game.io.group(addressed_message(notice, game.current_id))
                     except Exception:
                         LOG.exception("Could not announce inactivity close")
         except asyncio.CancelledError:
@@ -481,6 +484,8 @@ class GameManager:
                      display_name: str | None = None) -> str:
         async with self.lock:
             if group_id in self.games:
+                if self.games[group_id].phase == "lobby":
+                    return "本群已有报名房间，请加入，或先取消该房间。"
                 return "本群已有大富翁游戏，请先结束或重置。"
             if display_name:
                 name = display_name
@@ -583,15 +588,21 @@ class GameManager:
             await self._start(game)
             return ""
 
-    async def end(self, group_id: str, actor_id: str | None = None) -> str:
+    async def end(self, group_id: str, actor_id: str | None = None, *,
+                  expected_game_id: str | None = None, lobby_only: bool = False) -> str:
         async with self.lock:
             game = self.games.get(group_id)
             if not game:
                 return "本群没有进行中的大富翁游戏。"
+            if expected_game_id is not None and expected_game_id != game.game_id:
+                return "这枚按钮属于已结束的对局，请查看最新游戏消息。"
+            if lobby_only and game.phase != "lobby":
+                return "游戏已经开始，取消房间按钮已失效。"
+            was_lobby = game.phase == "lobby"
             self._close(game)
             try:
-                await game.io.group(addressed_message("本群大富翁已结束，可重新创建。",
-                                                       actor_id or game.current_id))
+                notice = "报名房间已取消，可重新创建。" if was_lobby else "本群大富翁已结束，可重新创建。"
+                await game.io.group(addressed_message(notice, actor_id or game.current_id))
             except Exception:
                 LOG.exception("Could not announce manual close")
             return ""
@@ -603,7 +614,7 @@ class GameManager:
                 return "本群没有进行中的大富翁游戏。"
             if game.phase == "lobby":
                 message = self._lobby_message(game, "大富翁仍在报名。")
-                if await self._say(game, message, target=requester_id):
+                if await self._say(game, message, menu="lobby", target=requester_id):
                     return ""
                 return (f"报名中：{len(game.players)}/{game.settings.player_count} 人；"
                         "至少 2 人后房主可发送 /大富翁 开始。")
@@ -637,6 +648,8 @@ class GameManager:
             game = self.games.get(group_id)
             if not game:
                 return "本群没有进行中的大富翁游戏。"
+            if game.phase == "lobby":
+                return "游戏尚未开始，开局后才能查看地图。"
             return "" if await self._state_image(game, requester_id) else "地图图片发送失败，请查看 /大富翁 状态。"
 
     async def _start(self, game: Game) -> None:

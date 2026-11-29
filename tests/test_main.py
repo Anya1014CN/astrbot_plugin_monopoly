@@ -781,6 +781,7 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
             try:
                 [r async for r in plugin.monopoly(OfficialEvent("/大富翁 创建", "open-1"))]
                 game = plugin.manager.games["group-openid"]
+                [r async for r in plugin.monopoly(OfficialEvent("/大富翁 加入", "open-2"))]
                 original_event = game.io.event
                 original_event.message_obj.message_id = "original-reference"
                 upload = game.io.materials.upload
@@ -811,7 +812,7 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                 [r async for r in plugin.monopoly(OfficialEvent("/大富翁 创建", "open-1"))]
                 game = plugin.manager.games["group-openid"]
                 for menu in ("lobby", "roll", "buy", "auction", "manage_prompt", "debt", "manage", "trade_confirm", None):
-                    game.phase = menu or "manage"
+                    game.phase = "trade" if menu == "trade_confirm" else menu or "manage"
                     game.auction_id = "test1234"
                     await game.io.group("测试", menu=menu)
                     rows = context.payloads[-1]["keyboard"]["content"]["rows"]
@@ -819,8 +820,13 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(all(len(row["buttons"]) <= 2 for row in rows))
                     labels = [b.get("label", b.get("render_data", {}).get("label"))
                               for row in rows for b in row["buttons"]]
-                    for label in ("状态", "地图", "结束游戏"):
-                        self.assertEqual(labels.count(label), 1)
+                    if menu == "lobby":
+                        self.assertTrue({"状态", "地图", "结束游戏"}.isdisjoint(labels))
+                        self.assertIn("取消房间", labels)
+                        self.assertNotIn("开始", labels)
+                    else:
+                        for label in ("状态", "地图", "结束游戏"):
+                            self.assertEqual(labels.count(label), 1)
                     if menu == "auction":
                         bid = rows[0]["buttons"][0]
                         self.assertEqual(bid["render_data"]["label"], "输入出价")
@@ -874,7 +880,7 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                 for name in names:
                     sys.modules.pop(name, None)
 
-    async def test_errors_and_help_keep_common_controls(self):
+    async def test_errors_and_help_hide_controls_when_no_game(self):
         with patch.dict(sys.modules, _astrbot_stubs()):
             for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):
                 sys.modules.pop(name, None)
@@ -886,7 +892,7 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                     result = [r async for r in plugin.monopoly(OfficialEvent(command, "open-1"))]
                     self.assertTrue(result[0].use_markdown_)
                     labels = {b.label for row in result[0].chain if hasattr(row, "buttons") for b in row.buttons}
-                    self.assertEqual(labels, {"状态", "地图", "结束游戏"})
+                    self.assertEqual(labels, set())
             finally:
                 await plugin.terminate()
                 for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):
@@ -950,7 +956,7 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                 reply = [item async for item in plugin.monopoly(duplicate)]
                 self.assertTrue(duplicate.stopped)
                 self.assertEqual(len(reply), 1)
-                self.assertIn("已有大富翁游戏", reply[0])
+                self.assertIn("已有报名房间", reply[0])
             finally:
                 await plugin.terminate()
                 sys.modules.pop("astrbot_plugin_monopoly.main", None)

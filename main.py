@@ -133,7 +133,7 @@ class MonopolyPlugin(star.Star):
             if self._official(event) and event.get_group_id():
                 from .qqofficial import QQOfficialIO, official_command_parts
                 parts, _ = official_command_parts(event)
-                if not parts:
+                if not parts and str(event.get_group_id()) not in self.manager.games:
                     await QQOfficialIO(event, str(event.get_group_id())).send_entry(self._entry())
                     return
             result = await self._dispatch(event)
@@ -162,6 +162,8 @@ class MonopolyPlugin(star.Star):
             parts = command_parts(event.message_obj.message, event.get_message_str())
             mentions = []
         if not parts:
+            if official and event.get_group_id() and str(event.get_group_id()) in self.manager.games:
+                return await self.manager.status(str(event.get_group_id()), str(event.get_sender_id()))
             return self._help()
         command, *args = parts
         if command == "帮助":
@@ -263,22 +265,39 @@ class MonopolyPlugin(star.Star):
                 return await self.manager.status(group_id, user_id)
             return "无效的查询按钮。"
         if operation == "cancel":
-            return "已取消结束操作。"
+            return "已取消本次操作。"
         if not game:
             return "本群没有进行中的大富翁游戏。"
         if data.get("n") is not None and data.get("n") != game.game_id:
             return "这枚按钮属于已结束的对局，请查看最新游戏消息。"
+        if operation in {"confirm_cancel_room", "cancel_room"}:
+            if data.get("n") != game.game_id:
+                return "房间按钮已过期，请查看最新报名消息。"
+            if game.phase != "lobby":
+                return "游戏已经开始，取消房间按钮已失效；如需结束，请使用当前游戏的结束按钮。"
+            if not self._authorized(event, "end"):
+                return "你没有取消房间的权限。"
+            if operation == "cancel_room":
+                return await self.manager.end(group_id, user_id, expected_game_id=game.game_id,
+                                              lobby_only=True)
+            await game.io.send_options("确定取消本群报名房间吗？", [
+                Choice("确认取消", {"op": "cancel_room"}, "danger"),
+                Choice("继续报名", {"op": "cancel"}),
+            ], show_utilities=False)
+            return ""
         if operation in {"confirm_end", "end"}:
+            if game.phase == "lobby":
+                return "游戏尚未开始，请使用报名消息中的「取消房间」。"
             if not self._authorized(event, "end"):
                 return "你没有结束游戏的权限。"
             if operation == "end":
                 if data.get("n") != game.game_id:
                     return "结束确认已过期，请重新确认。"
-                return await self.manager.end(group_id, user_id)
+                return await self.manager.end(group_id, user_id, expected_game_id=game.game_id)
             await game.io.send_options("确定要结束本群大富翁吗？", [
                 Choice("确认结束", {"op": "end"}, "danger"),
                 Choice("继续游戏", {"op": "cancel"}),
-            ])
+            ], show_utilities=False)
             return ""
         if data.get("n") != game.game_id or data.get("t") != game.phase_token:
             return "游戏已经进入下一阶段，请使用最新消息中的按钮。"

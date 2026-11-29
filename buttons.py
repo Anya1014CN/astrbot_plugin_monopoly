@@ -25,13 +25,16 @@ def _query(label: str, command: str) -> Choice:
 
 
 def menu_choices(game: Game, menu: str) -> list[Choice]:
+    if game.phase == "finished":
+        return []
     if menu == "lobby":
-        return [
-            Choice("退出", {"op": "leave"}),
-            Choice("开始", {"op": "start"}, "primary"),
-            _query("状态", "状态"),
-            Choice("结束游戏", {"op": "confirm_end"}, "danger"),
-        ]
+        if game.phase != "lobby":
+            return []
+        choices = [Choice("退出报名", {"op": "leave"})]
+        if len(game.players) >= 2:
+            choices.append(Choice("开始", {"op": "start"}, "primary"))
+        choices.append(Choice("取消房间", {"op": "confirm_cancel_room"}, "danger"))
+        return choices
     if menu == "roll":
         choices = []
         if game.players[game.current_id].jailed:

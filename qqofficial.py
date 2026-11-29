@@ -15,6 +15,7 @@ from astrbot.core.platform.sources.qqofficial.qqofficial_message_event import QQ
 
 from . import render
 from .buttons import Choice, menu_choices
+from .engine import RUNNING_PHASES
 from .onebot import command_parts
 from .qqmedia import MarkdownMaterials
 
@@ -36,9 +37,9 @@ def entry_components(text: str, group_id: str) -> list[Any]:
 
 
 def utility_rows(group_id: str, game: Any = None) -> list[Any]:
-    base = {"g": group_id}
-    if game is not None:
-        base["n"] = game.game_id
+    if game is None or game.phase not in RUNNING_PHASES:
+        return []
+    base = {"g": group_id, "n": game.game_id}
     choices = (("状态", {"op": "query", "cmd": "状态"}),
                ("地图", {"op": "query", "cmd": "地图"}),
                ("结束游戏", {"op": "confirm_end"}))
@@ -116,14 +117,15 @@ class QQOfficialIO:
     async def _send_markdown(self, components: list[Any], *, join_input: bool = False,
                              amount_input: tuple[str, str] | None = None,
                              verify_images: bool = False, reply_event: Any = None,
-                             auction_input: bool = False) -> None:
+                             auction_input: bool = False, show_utilities: bool = True) -> None:
         event = reply_event or self.event
-        chain = MessageChain(chain=components + utility_rows(self.group_id, self.game), use_markdown_=True)
+        footer = utility_rows(self.group_id, self.game) if show_utilities else []
+        chain = MessageChain(chain=components + footer, use_markdown_=True)
         content, *_ = await QQOfficialMessageEvent._parse_to_qqofficial(chain)
         if not content:
             raise ValueError("QQ 官方 Markdown 消息内容不能为空")
         keyboard = QQOfficialMessageEvent._parse_keyboard(chain)
-        if join_input:
+        if join_input and self.game is not None and self.game.phase == "lobby":
             if keyboard is None:
                 keyboard = {"content": {"rows": []}}
             rows = keyboard["content"]["rows"]
@@ -248,12 +250,12 @@ class QQOfficialIO:
         await self._send_markdown(components + rows, join_input=menu == "lobby",
                                   auction_input=menu == "auction")
 
-    async def send_options(self, title: str, choices: list[Choice]) -> None:
+    async def send_options(self, title: str, choices: list[Choice], *, show_utilities: bool = True) -> None:
         if not self.game:
             raise RuntimeError("QQ official game is not bound")
         components = [Comp.At(qq=str(self.event.get_sender_id())), Comp.Plain(" " + title)]
         rows = self._rows(self.game, choices)
-        await self._send_markdown(components + rows)
+        await self._send_markdown(components + rows, show_utilities=show_utilities)
 
     async def send_trade_input_prompt(self, token: str, user_id: str, detail: str) -> None:
         components = [Comp.Plain(detail + "\n"), Comp.At(qq=user_id),
