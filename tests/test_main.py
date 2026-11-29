@@ -523,19 +523,28 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                 buttons = [button for component in context.sent[-1][1].chain
                            if hasattr(component, "buttons") for button in component.buttons]
                 self.assertNotIn("加入", [button.label for button in buttons])
+                keyboard_rows = context.payloads[-1]["keyboard"]["content"]["rows"]
+                input_button = keyboard_rows[0]["buttons"][0]
+                self.assertEqual(input_button["render_data"]["label"], "加入游戏")
+                self.assertEqual(input_button["action"]["type"], 2)
+                self.assertEqual(input_button["action"]["data"], "/大富翁 加入")
+                self.assertIs(input_button["action"]["enter"], True)
                 old_join_data = {"g": "group-openid", "n": game.game_id,
                                  "t": game.phase_token, "op": "join"}
                 legacy = OfficialEvent("", "open-2", types.SimpleNamespace(
                     action_id="monopoly:join_legacy", data=old_join_data))
-                self.assertIn("/大富翁 加入", [item async for item in plugin.monopoly_button(legacy)][0])
+                self.assertIn("加入游戏", [item async for item in plugin.monopoly_button(legacy)][0])
                 self.assertEqual(len(game.players), 1)
 
-                joined = OfficialEvent("/大富翁 加入", "open-2")
+                joined = OfficialEvent('<qqbot-at-user id="bot-openid" /> /大富翁 加入', "open-2")
                 joined.get_sender_name = lambda: "小红"
                 self.assertEqual([item async for item in plugin.monopoly(joined)], [])
                 self.assertTrue(joined.stopped)
                 self.assertEqual(len(game.players), 2)
                 self.assertEqual(game.players["open-2"].name, "小红")
+                from astrbot_plugin_monopoly.qqofficial import official_command_parts
+                self.assertEqual(official_command_parts(OfficialEvent("<@bot-openid> /大富翁 加入"))[0],
+                                 ["加入"])
                 stale = OfficialEvent("", "open-3", types.SimpleNamespace(
                     action_id="monopoly:join_legacy", data={**old_join_data, "n": "old-game"}))
                 self.assertIn("已结束的对局", [item async for item in plugin.monopoly_button(stale)][0])

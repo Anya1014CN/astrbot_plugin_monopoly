@@ -83,7 +83,7 @@ class MonopolyPlugin(star.Star):
     @staticmethod
     def _help() -> str:
         return (
-            "开局：/大富翁 创建；其他人发送 /大富翁 加入。至少 2 人后房主可 /大富翁 开始，满员也会自动开始。\n"
+            "开局：/大富翁 创建；QQ 官方群友点击报名消息中的「加入游戏」一键报名，OneBot 群友发送 /大富翁 加入。至少 2 人后房主可 /大富翁 开始，满员也会自动开始。\n"
             "行动：轮到玩家后机器人自动掷一枚六面骰。落在银行空地可 /大富翁 购买 或 /大富翁 放弃。"
             "竞拍示例：/大富翁 出价 100；退出竞拍：/大富翁 弃拍。\n"
             "经营示例：/大富翁 建房 01；也可把“建房”换成“卖房”“抵押”“赎回”。"
@@ -98,7 +98,7 @@ class MonopolyPlugin(star.Star):
     def _entry() -> str:
         return (
             "**大富翁**\n\n"
-            "创建房间后，群友发送 /大富翁 加入 报名。\n\n"
+            "创建房间后，群友点击「加入游戏」一键报名。\n\n"
             "至少 2 人时房主可开局，满员自动开局。\n\n"
             "规则与文字指令：/大富翁 帮助"
         )
@@ -254,7 +254,7 @@ class MonopolyPlugin(star.Star):
         if data.get("t") != game.phase_token:
             return "游戏已经进入下一阶段，请使用最新消息中的按钮。"
         if operation == "join":
-            return "请发送 /大富翁 加入 报名。"
+            return "请点击最新报名消息中的「加入游戏」按钮。"
         if operation == "leave":
             return await self.manager.leave(group_id, user_id)
         if operation == "start":

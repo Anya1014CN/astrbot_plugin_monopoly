@@ -20,6 +20,7 @@ from .onebot import command_parts
 
 BUTTON_PREFIX = "monopoly:"
 MENTION = re.compile(r'<qqbot-at-user\s+id="([^"]+)"\s*/?>')
+LEADING_BOT_AT = re.compile(r"^\s*<@!?[^>]+>\s*")
 LOG = logging.getLogger(__name__)
 
 
@@ -39,6 +40,7 @@ def official_command_parts(event: Any) -> tuple[list[str], list[str]]:
     content = getattr(raw, "content", None) or event.get_message_str()
     mentions = MENTION.findall(content)
     cleaned = MENTION.sub(" ", content)
+    cleaned = LEADING_BOT_AT.sub("", cleaned)
     return command_parts([{"type": "text", "data": {"text": cleaned}}], cleaned), mentions
 
 
@@ -80,12 +82,33 @@ class QQOfficialIO:
             raise ValueError("QQ 群消息缺少 msg_id，无法回复")
         return {"msg_id": msg_id}
 
-    async def _send_markdown(self, components: list[Any]) -> None:
+    @staticmethod
+    def _join_input_button() -> dict[str, Any]:
+        return {
+            "id": f"{BUTTON_PREFIX}join-input",
+            "render_data": {"label": "加入游戏", "visited_label": "加入游戏", "style": 1},
+            "action": {
+                "type": 2,
+                "permission": {"type": 2},
+                "data": "/大富翁 加入",
+                "enter": True,
+                "unsupport_tips": "当前 QQ 版本不支持一键加入，请升级 QQ",
+            },
+        }
+
+    async def _send_markdown(self, components: list[Any], *, join_input: bool = False) -> None:
         chain = MessageChain(chain=components, use_markdown_=True)
         content, *_ = await QQOfficialMessageEvent._parse_to_qqofficial(chain)
         if not content:
             raise ValueError("QQ 官方 Markdown 消息内容不能为空")
         keyboard = QQOfficialMessageEvent._parse_keyboard(chain)
+        if join_input:
+            if keyboard is None:
+                keyboard = {"content": {"rows": []}}
+            rows = keyboard["content"]["rows"]
+            if len(rows) >= 5:
+                raise ValueError("报名按钮超过 QQ 键盘行数限制")
+            rows.insert(0, {"buttons": [self._join_input_button()]})
         payload: dict[str, Any] = {
             "group_openid": self.group_id,
             "msg_type": 2,
@@ -164,7 +187,7 @@ class QQOfficialIO:
     async def group(self, message: str | list[dict[str, Any]], *, menu: str | None = None) -> None:
         components = self._components(message)
         rows = self._rows(self.game, menu_choices(self.game, menu)) if menu and self.game else []
-        await self._send_markdown(components + rows)
+        await self._send_markdown(components + rows, join_input=menu == "lobby")
 
     async def send_options(self, title: str, choices: list[Choice]) -> None:
         if not self.game:
