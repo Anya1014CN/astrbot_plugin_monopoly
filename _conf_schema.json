@@ -2,6 +2,7 @@
   "player_count": {"description": "满员自动开局人数（2–6）", "type": "int", "default": 4},
   "roll_delay_seconds": {"description": "轮到玩家后自动掷骰等待秒数", "type": "int", "default": 2},
   "jail_roll_delay_seconds": {"description": "监狱中选择保释的等待秒数（QQ 官方按钮建议至少 10 秒）", "type": "int", "default": 15},
+  "quick_manage_seconds": {"description": "落地结算后选择是否经营的秒数；超时自动结束回合", "type": "int", "default": 12},
   "choice_seconds": {"description": "购买、交易和管理操作等待秒数", "type": "int", "default": 60},
   "auction_seconds": {"description": "竞拍等待秒数", "type": "int", "default": 30},
   "inactivity_minutes": {"description": "无人有效操作自动结束分钟数", "type": "int", "default": 60},
@@ -9,5 +10,6 @@
   "create_whitelist": {"description": "创建指令用户白名单：OneBot 填 QQ 号，官方机器人填 OpenID（空表示不限）", "type": "list", "default": []},
   "create_blacklist": {"description": "创建指令用户黑名单：OneBot 填 QQ 号，官方机器人填 OpenID", "type": "list", "default": []},
   "end_whitelist": {"description": "结束/重置指令用户白名单：OneBot 填 QQ 号，官方机器人填 OpenID（空表示不限）", "type": "list", "default": []},
-  "end_blacklist": {"description": "结束/重置指令用户黑名单：OneBot 填 QQ 号，官方机器人填 OpenID", "type": "list", "default": []}
+  "end_blacklist": {"description": "结束/重置指令用户黑名单：OneBot 填 QQ 号，官方机器人填 OpenID", "type": "list", "default": []},
+  "debt_seconds": {"description": "欠款自救总秒数，卖房、抵押及交易均不延长；超时自动清算", "type": "int", "default": 90}
 }

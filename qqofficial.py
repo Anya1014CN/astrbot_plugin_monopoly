@@ -7,6 +7,7 @@ import base64
 import logging
 import random
 import re
+import time
 from typing import Any
 
 from astrbot.api.event import MessageChain
@@ -95,7 +96,8 @@ class QQOfficialIO:
             },
         }
 
-    async def _send_markdown(self, components: list[Any], *, join_input: bool = False) -> None:
+    async def _send_markdown(self, components: list[Any], *, join_input: bool = False,
+                             amount_input: tuple[str, str] | None = None) -> None:
         chain = MessageChain(chain=components, use_markdown_=True)
         content, *_ = await QQOfficialMessageEvent._parse_to_qqofficial(chain)
         if not content:
@@ -108,6 +110,21 @@ class QQOfficialIO:
             if len(rows) >= 5:
                 raise ValueError("报名按钮超过 QQ 键盘行数限制")
             rows.insert(0, {"buttons": [self._join_input_button()]})
+        if amount_input:
+            token, _user_id = amount_input
+            if keyboard is None:
+                keyboard = {"content": {"rows": []}}
+            keyboard["content"]["rows"].insert(0, {"buttons": [{
+                "id": f"{BUTTON_PREFIX}quote-input",
+                "render_data": {"label": "填入报价", "visited_label": "填入报价", "style": 1},
+                "action": {
+                    "type": 2,
+                    "permission": {"type": 2},
+                    "data": f"/大富翁 报价 {token} ",
+                    "enter": False,
+                    "unsupport_tips": f"请发送 /大富翁 报价 {token} 金额",
+                },
+            }]})
         payload: dict[str, Any] = {
             "group_openid": self.group_id,
             "msg_type": 2,
@@ -164,7 +181,12 @@ class QQOfficialIO:
             return float(game.settings.jail_roll_delay_seconds if game.players[game.current_id].jailed
                          else game.settings.roll_delay_seconds)
         if game.phase == "auction":
-            return float(game.settings.auction_seconds)
+            return max(1.0, game.auction_deadline - time.monotonic())
+        if game.debt is not None:
+            remaining = max(1.0, game.debt.deadline - time.monotonic())
+            return min(float(game.settings.choice_seconds), remaining) if game.phase == "trade" else remaining
+        if game.phase == "manage_prompt":
+            return float(game.settings.quick_manage_seconds)
         return float(game.settings.choice_seconds)
 
     @staticmethod
@@ -196,6 +218,11 @@ class QQOfficialIO:
                       Comp.Plain(" 请在下方选择。")]
         rows = self._rows(self.game, choices)
         await self._send_markdown(components + rows)
+
+    async def send_trade_input_prompt(self, token: str, user_id: str, detail: str) -> None:
+        components = [Comp.Plain(detail + "\n"), Comp.At(qq=user_id),
+                      Comp.Plain(" 点「填入报价」，在输入框末尾只补金额数字，然后发送。")]
+        await self._send_markdown(components, amount_input=(token, user_id))
 
     async def image(self, data: bytes) -> None:
         media = await self.event.upload_group_and_c2c_image(

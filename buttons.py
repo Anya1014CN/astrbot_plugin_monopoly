@@ -36,6 +36,8 @@ def menu_choices(game: Game, menu: str) -> list[Choice]:
         choices = []
         if game.players[game.current_id].jailed:
             choices.append(_command("保释 ¥50", "保释", style="primary"))
+            if game.players[game.current_id].jail_cards:
+                choices.append(_command("使用免出狱卡", "出狱卡", style="success"))
         choices.extend((_query("地图", "地图"), _query("状态", "状态"),
                         Choice("结束游戏", {"op": "confirm_end"}, "danger")))
         return choices
@@ -52,6 +54,18 @@ def menu_choices(game: Game, menu: str) -> list[Choice]:
                    for offset in (0, 40, 90)]
         choices.extend((_command("弃拍", "弃拍"), _query("地图", "地图")))
         return choices
+    if menu == "manage_prompt":
+        return [
+            _command("进入经营", "经营", style="primary"),
+            _command("结束回合", "结束回合", style="success"),
+            _query("地图", "地图"),
+        ]
+    if menu == "debt":
+        return [Choice("卖房筹款", {"op": "nav", "step": "deeds", "cmd": "卖房"}),
+                Choice("抵押筹款", {"op": "nav", "step": "deeds", "cmd": "抵押"}),
+                Choice("交易筹款", {"op": "nav", "step": "target"}, "primary"),
+                _command("偿还欠款", "偿还", style="success"),
+                _command("自动清算", "清算", style="danger")]
     if menu == "manage":
         return [
             Choice("建房", {"op": "nav", "step": "deeds", "cmd": "建房"}),
@@ -110,11 +124,13 @@ def _page(choices: list[Choice], data: dict[str, Any], back: Choice) -> list[Cho
 def wizard_choices(game: Game, user_id: str, data: dict[str, Any]) -> tuple[str, list[Choice]]:
     step = data.get("step")
     if step == "root":
-        return "选择经营操作", menu_choices(game, "manage")
+        return "选择经营操作", menu_choices(game, "debt" if game.debt else "manage")
     if step == "deeds":
         command = data.get("cmd")
         if command not in {"建房", "卖房", "抵押", "赎回"}:
             raise ValueError("无效的经营操作")
+        if game.debt and command not in {"卖房", "抵押"}:
+            raise ValueError("欠款自救中只能卖房、抵押或交易筹款。")
         owned = [(index, deed) for index, deed in game.deeds.items() if deed.owner == user_id]
         if command == "建房":
             indices = [i for i, _ in owned if building_restriction(game, user_id, i) is None]
@@ -142,8 +158,9 @@ def wizard_choices(game: Game, user_id: str, data: dict[str, Any]) -> tuple[str,
     if target not in game.active() or target == user_id:
         raise ValueError("交易对象已经离场，请重新选择")
     if step == "mode":
-        modes = (("买地", "buy"), ("卖地", "sell"), ("换地", "swap"),
-                 ("索取", "request"), ("赠送", "gift"))
+        modes = ((("卖地", "sell"), ("换地", "swap")) if game.debt else
+                 (("买地", "buy"), ("卖地", "sell"), ("换地", "swap"),
+                  ("索取", "request"), ("赠送", "gift")))
         return (f"与 {game.players[target].name} 交易：选择方式",
                 [Choice(label, {"op": "nav", "step": "asset", "to": target, "mode": mode})
                  for label, mode in modes])
@@ -182,8 +199,10 @@ def wizard_choices(game: Game, user_id: str, data: dict[str, Any]) -> tuple[str,
         choices = [Choice(f"¥{amount}", {"op": "command", "cmd": "交易", "to": target,
                                          "args": ["买" if mode == "buy" else "卖", str(tile), str(amount)]})
                    for amount in amounts if amount <= game.players[payer].cash]
-        return (f"{tile_label(BOARD[tile])}：选择议价金额；其他金额可用文字交易指令。",
-                choices + [Choice("返回", {"op": "nav", "step": "asset", "to": target, "mode": mode})])
+        return (f"{tile_label(BOARD[tile])}：可点常用金额，或点「自填金额」后只补数字发送。",
+                choices + [Choice("自填金额", {"op": "trade_input", "to": target,
+                                                "mode": mode, "tile": tile}, "primary"),
+                           Choice("返回", {"op": "nav", "step": "asset", "to": target, "mode": mode})])
     if step == "swap_price" and mode == "swap":
         take = data.get("take")
         if not isinstance(take, int) or take not in game.deeds:
@@ -197,8 +216,13 @@ def wizard_choices(game: Game, user_id: str, data: dict[str, Any]) -> tuple[str,
             if game.players[target].cash >= amount:
                 choices.append(Choice(f"对方补¥{amount}", {"op": "command", "cmd": "交易", "to": target,
                                                       "args": ["换", str(tile), str(take), "收", str(amount)]}))
-        title = (f"{tile_label(BOARD[tile])} 换 {tile_label(BOARD[take])}：选择差价。\n"
-                 f"也可手动输入金额：先输入 /大富翁 交易，再从成员列表 @ 对方，"
-                 f"最后输入 换 {tile:02d} {take:02d} 补 123（或 收 123），整条消息一起发送。")
+        choices.extend((
+            Choice("自填我补", {"op": "trade_input", "to": target, "mode": "swap_pay",
+                              "tile": tile, "take": take}, "primary"),
+            Choice("自填对方补", {"op": "trade_input", "to": target, "mode": "swap_receive",
+                                "tile": tile, "take": take}),
+        ))
+        title = (f"{tile_label(BOARD[tile])} 换 {tile_label(BOARD[take])}："
+                 "点常用差价，或点自填按钮后在预填命令末尾补金额发送。")
         return title, choices
     raise ValueError("按钮步骤已失效，请重新打开经营菜单")

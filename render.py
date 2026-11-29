@@ -192,6 +192,10 @@ def _phase_status(game: Game) -> tuple[str, str]:
             tile_label(BOARD[trade.take_tile]) if trade.take_tile is not None else "",
             f"¥{trade.take_cash}" if trade.take_cash else "") if part) or "无"
         return "交易待确认", f"等待 {game.players[trade.to_id].name}：获得 {received}；交出 {given}"
+    if game.debt is not None:
+        return "欠款自救", f"当前玩家：{current} · 欠款 ¥{game.debt.amount} · 可卖房、抵押、交易，超时自动清算"
+    if game.phase == "manage_prompt":
+        return "经营选择", f"当前玩家：{current} · {game.settings.quick_manage_seconds} 秒内选择经营，否则自动结束回合"
     return "资产管理", f"当前玩家：{current} · 可建房、卖房、抵押、赎回或结束回合"
 
 
@@ -355,7 +359,7 @@ def render_board(game: Game) -> bytes:
         status = ("已破产" if player.bankrupt else
                   f"监狱中 {player.jail_attempts}/3" if player.jailed else
                   "当前行动" if current else "等待中")
-        location = f"{status} · {player.position:02d} {BOARD[player.position].name}"
+        location = f"{status} · 免出狱卡 {len(player.jail_cards)} · {player.position:02d} {BOARD[player.position].name}"
         draw.text((left + 44, y + 70), location,
                   font=_fit(draw, location, 340, 18), fill=MUTED)
         wealth = f"现金 ¥{player.cash} · 总资产 ¥{game.net_worth(user_id)}"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import secrets
 
 import astrbot.api.star as star
 import astrbot.api.message_components as Comp
@@ -10,7 +11,8 @@ from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.core.config.astrbot_config import AstrBotConfig
 
 from .buttons import Choice, wizard_choices
-from .engine import GameManager, Settings, addressed_message, allowed, trade_help
+from .board import BOARD, tile_label
+from .engine import GameManager, Settings, TradeDraft, addressed_message, allowed, trade_help
 from .errors import describe_error
 from .onebot import OneBotIO, command_parts, mentioned_user
 
@@ -89,7 +91,9 @@ class MonopolyPlugin(star.Star):
             "经营示例：/大富翁 建房 01；也可把“建房”换成“卖房”“抵押”“赎回”。"
             "交易示例：/大富翁 交易 @对方 买 01 100（你付 ¥100 买对方 01 号地）；"
             "更多交易写法：/大富翁 帮助 交易。完成后 /大富翁 结束回合。\n"
-            "监狱中可在自动掷骰前 /大富翁 保释。查询：/大富翁 状态、/大富翁 地图。"
+            "普通落地后可 /大富翁 经营，未操作会按提示自动结束回合。\n"
+            "欠款有固定自救时限，可卖房、抵押、交易；/大富翁 清算 可提前清算。\n"
+            "监狱中可在自动掷骰前 /大富翁 保释 或 /大富翁 出狱卡。查询：/大富翁 状态、/大富翁 地图。"
             "结束本局：/大富翁 结束。\n"
             "昵称未显示时，发送 /大富翁 昵称 你的名字。"
         )
@@ -181,7 +185,8 @@ class MonopolyPlugin(star.Star):
             if not self._authorized(event, "end"):
                 return "你没有结束或重置游戏的权限。"
             return await self.manager.end(group_id, user_id)
-        actions = {"掷骰", "保释", "购买", "放弃", "出价", "弃拍", "建房", "卖房",
+        actions = {"掷骰", "保释", "购买", "放弃", "出价", "弃拍", "经营", "建房", "卖房",
+                   "报价", "出狱卡", "偿还", "清算",
                    "抵押", "赎回", "交易", "接受", "拒绝", "结束回合"}
         if command not in actions:
             return f"未知指令：{command}。\n{self._help()}"
@@ -280,10 +285,45 @@ class MonopolyPlugin(star.Star):
             if target is not None and not isinstance(target, str):
                 return "按钮内容无效，请使用最新消息中的按钮。"
             return await self.manager.action(group_id, user_id, command, args, target)
+        if operation == "trade_input":
+            async with self.manager.lock:
+                if self.manager.games.get(group_id) is not game or game.phase not in {"manage", "debt"}:
+                    return "经营阶段已经结束，请使用最新消息中的按钮。"
+                if data.get("t") != game.phase_token:
+                    return "按钮已过期，请使用最新消息中的按钮。"
+                if user_id != game.current_id or game.players[user_id].bankrupt:
+                    return "只有当前玩家可以填写交易报价。"
+                target, mode, tile, take = (data.get("to"), data.get("mode"),
+                                            data.get("tile"), data.get("take"))
+                if (target not in game.active() or target == user_id or
+                        mode not in {"buy", "sell", "swap_pay", "swap_receive"} or
+                        not isinstance(tile, int) or tile not in game.deeds or
+                        (mode.startswith("swap") and (not isinstance(take, int) or take not in game.deeds))):
+                    return "交易选择已失效，请重新选择对象和地产。"
+                from .buttons import _tradable
+                owner = target if mode == "buy" else user_id
+                if tile not in _tradable(game, owner) or (mode.startswith("swap") and take not in _tradable(game, target)):
+                    return "地产归属或建筑状态已变化，请重新选择可交易地产。"
+                token = secrets.token_hex(4)
+                self.manager._touch(game)
+                self.manager._phase(game, "debt" if game.debt else "manage", game.settings.choice_seconds)
+                game.trade_drafts[token] = TradeDraft(user_id, target, mode, tile,
+                                                       take if isinstance(take, int) else None,
+                                                       game.phase_token)
+                direction = ("我补" if mode == "swap_pay" else "对方补" if mode == "swap_receive"
+                             else "我出价" if mode == "buy" else "对方出价")
+                detail = f"与 {game.players[target].name} 交易 {tile:02d} {tile_label(BOARD[tile])}"
+                if mode.startswith("swap"):
+                    detail += f" 换 {take:02d} {tile_label(BOARD[take])}"
+                detail += f"（{direction}）"
+                await game.io.send_trade_input_prompt(token, user_id, detail)
+            return ""
         if operation == "nav":
             async with self.manager.lock:
-                if self.manager.games.get(group_id) is not game or game.phase != "manage":
+                if self.manager.games.get(group_id) is not game or game.phase not in {"manage", "debt"}:
                     return "经营阶段已经结束，请使用最新消息中的按钮。"
+                if data.get("t") != game.phase_token:
+                    return "按钮已过期，请使用最新消息中的按钮。"
                 if user_id != game.current_id or game.players[user_id].bankrupt:
                     return "只有当前玩家可以选择经营操作。"
                 try:
@@ -293,7 +333,7 @@ class MonopolyPlugin(star.Star):
                 if not choices:
                     return title
                 self.manager._touch(game)
-                self.manager._phase(game, "manage", game.settings.choice_seconds)
+                self.manager._phase(game, "debt" if game.debt else "manage", game.settings.choice_seconds)
                 await game.io.send_options(title, choices)
             return ""
         return "未知按钮，请使用最新消息中的按钮。"

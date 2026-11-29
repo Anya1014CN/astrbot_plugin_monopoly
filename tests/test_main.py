@@ -507,6 +507,49 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                 for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):
                     sys.modules.pop(name, None)
 
+    async def test_qq_trade_amount_prefill_and_send(self):
+        with patch.dict(sys.modules, _astrbot_stubs()):
+            modules = ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial")
+            for name in modules:
+                sys.modules.pop(name, None)
+            module = importlib.import_module("astrbot_plugin_monopoly.main")
+            context = OfficialContext()
+            plugin = module.MonopolyPlugin(context, {"player_count": 2})
+            try:
+                for text, sender in (("/大富翁 创建", "open-1"), ("/大富翁 加入", "open-2")):
+                    [item async for item in plugin.monopoly(OfficialEvent(text, sender))]
+                game = plugin.manager.games["group-openid"]
+                game.order, game.turn_index = ["open-1", "open-2"], 0
+                game.deeds[1].owner = "open-2"
+                plugin.manager._phase(game, "manage", 60)
+                data = {"g": game.group_id, "n": game.game_id, "t": game.phase_token,
+                        "op": "trade_input", "to": "open-2", "mode": "buy", "tile": 1}
+                wrong = OfficialEvent("", "open-2", types.SimpleNamespace(action_id="monopoly:test", data=data))
+                denied = [r async for r in plugin.monopoly_button(wrong)]
+                self.assertEqual(denied[0].chain[0].qq, "open-2")
+                event = OfficialEvent("", "open-1", types.SimpleNamespace(action_id="monopoly:test", data=data))
+                self.assertEqual([r async for r in plugin.monopoly_button(event)], [])
+                payload = context.payloads[-1]
+                button = payload["keyboard"]["content"]["rows"][0]["buttons"][0]
+                action = button["action"]
+                self.assertEqual(action["type"], 2)
+                self.assertFalse(action["enter"])
+                self.assertTrue(action["data"].startswith("/大富翁 报价 "))
+                self.assertTrue(action["data"].endswith(" "))
+                self.assertIn("只补金额数字", payload["markdown"].content)
+                command = action["data"] + "123"
+                self.assertEqual([r async for r in plugin.monopoly(OfficialEvent(command, "open-1"))], [])
+                self.assertEqual(game.phase, "trade")
+                self.assertEqual(game.trade.give_cash, 123)
+                self.assertEqual(game.trade.take_tile, 1)
+                self.assertEqual([r async for r in plugin.monopoly(OfficialEvent("/大富翁 接受", "open-2"))], [])
+                self.assertEqual(game.players["open-1"].cash, 1377)
+                self.assertEqual(game.deeds[1].owner, "open-1")
+            finally:
+                await plugin.terminate()
+                for name in modules:
+                    sys.modules.pop(name, None)
+
     async def test_qq_official_lobby_buttons_and_stale_clicks(self):
         with patch.dict(sys.modules, _astrbot_stubs()):
             for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):

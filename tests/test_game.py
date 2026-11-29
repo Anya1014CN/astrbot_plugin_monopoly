@@ -103,7 +103,7 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
         await self.auto_roll(game)
         self.assertEqual(game.players["2"].cash, 1494)
         self.assertEqual(game.players["1"].cash, 1426)
-        self.assertEqual(game.phase, "manage")
+        self.assertEqual(game.phase, "manage_prompt")
 
     async def test_each_effective_change_sends_one_complete_board(self):
         game = await self.start()
@@ -379,6 +379,7 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
                 return next(card for card in values if card[2] == "rail")
 
         self.manager.rng = RailRandom()
+        game.decks["chance"] = [3]
         cash_before = game.players["1"].cash
         self.assertTrue(await self.manager._event(game, "chance", 3))
         self.assertEqual(game.players["1"].position, RAIL_INDICES[0])
@@ -389,7 +390,8 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
         game = await self.start()
         game.players["1"].cash = 0
         self.assertFalse(await self.manager._charge(game, "1", 100))
-        await self.manager._next_turn(game)
+        self.assertEqual(game.phase, "debt")
+        await self.manager._on_timeout(game)
         self.assertNotIn("100", self.manager.games)
         self.assertTrue(any("获胜者" in str(message) for message in self.io.messages))
 
@@ -612,7 +614,7 @@ class BoundaryTests(unittest.IsolatedAsyncioTestCase):
         title, choices = wizard_choices(game, "1", {
             "op": "nav", "step": "price", "to": "2", "mode": "buy", "tile": 1,
         })
-        self.assertIn("选择议价金额", title)
+        self.assertIn("自填金额", title)
         self.assertIn("¥130", [choice.label for choice in choices])
 
     async def test_build_menu_only_shows_currently_legal_properties(self):
@@ -763,8 +765,8 @@ class BoundaryTests(unittest.IsolatedAsyncioTestCase):
         title, choices = wizard_choices(game, "1", {
             "op": "nav", "step": "swap_price", "to": "2", "mode": "swap", "tile": 1, "take": 9,
         })
-        self.assertIn("换 01 09 补 123", title)
-        self.assertIn("从成员列表 @ 对方", title)
+        self.assertIn("预填命令末尾补金额", title)
+        self.assertIn("自填我补", [choice.label for choice in choices])
         self.assertIn("我补¥100", [choice.label for choice in choices])
 
     async def test_onebot_cq_fallback_keeps_real_mentions(self):
