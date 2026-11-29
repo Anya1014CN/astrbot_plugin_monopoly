@@ -11,7 +11,9 @@ from astrbot_plugin_monopoly.board import BOARD, color_group
 from astrbot_plugin_monopoly.buttons import menu_choices, wizard_choices
 from astrbot_plugin_monopoly.engine import GameManager, Settings, addressed_message, allowed
 from astrbot_plugin_monopoly.onebot import OneBotIO, command_parts, mentioned_user
-from astrbot_plugin_monopoly.render import _asset_badges, render_board, render_event, render_status
+from astrbot_plugin_monopoly.render import (
+    CENTER_RECT, _asset_badges, _tile_rect, render_board, render_event, render_status,
+)
 
 
 class FixedRandom:
@@ -811,3 +813,17 @@ class BoundaryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(image.getpixel((1364, 1032)), (220, 70, 59))
         with Image.open(io.BytesIO(render_status(game))) as image:
             self.assertEqual(image.size, (1240, 1130))
+
+    async def test_board_tiles_share_one_size_and_clear_the_center(self):
+        rects = [_tile_rect(tile.index) for tile in BOARD]
+        self.assertEqual(len(set(rects)), len(BOARD))
+        self.assertEqual({rect[2:] for rect in rects}, {(176, 106)})
+        for i, (x1, y1, w1, h1) in enumerate(rects):
+            for x2, y2, w2, h2 in rects[i + 1:]:
+                self.assertFalse(x1 < x2 + w2 and x2 < x1 + w1
+                                 and y1 < y2 + h2 and y2 < y1 + h1)
+        left, top, right, bottom = CENTER_RECT
+        self.assertEqual((left, top, right, bottom), (270, 195, 1526, 961))
+        for x, y, width, height in rects:
+            self.assertFalse(x < right and left < x + width
+                             and y < bottom and top < y + height)

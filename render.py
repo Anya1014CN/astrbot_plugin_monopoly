@@ -24,6 +24,15 @@ COLORS = {
     "teal": "#169d9c", "blue": "#427fd1", "violet": "#9b65be",
 }
 TOKENS = ["#dc463b", "#1879c7", "#268044", "#914ab5", "#ca7109", "#344c5b"]
+TILE_X0, TILE_Y0 = 90, 85
+TILE_STEP_X, TILE_STEP_Y = 180, 110
+TILE_WIDTH, TILE_HEIGHT = 176, 106
+CENTER_RECT = (
+    TILE_X0 + TILE_WIDTH + 4,
+    TILE_Y0 + TILE_HEIGHT + 4,
+    TILE_X0 + 8 * TILE_STEP_X - 4,
+    TILE_Y0 + 8 * TILE_STEP_Y - 4,
+)
 TILE_FILLS = {
     "go": "#ffe09a", "chance": "#fff0b9", "community": "#d8edf6",
     "tax": "#ffdbbf", "rail": "#dce9fb", "utility": "#d6f0ef",
@@ -67,6 +76,12 @@ def _coords(index: int) -> tuple[int, int]:
     if index <= 24:
         return index - 16, 0
     return 8, index - 24
+
+
+def _tile_rect(index: int) -> tuple[int, int, int, int]:
+    col, row = _coords(index)
+    return (TILE_X0 + col * TILE_STEP_X, TILE_Y0 + row * TILE_STEP_Y,
+            TILE_WIDTH, TILE_HEIGHT)
 
 
 def _tile_icon(tile: Tile) -> str | None:
@@ -218,28 +233,11 @@ def _asset_badges(draw: ImageDraw.ImageDraw, game: Game,
 def render_board(game: Game) -> bytes:
     image = Image.new("RGBA", (1800, 1160), PAPER)
     draw = ImageDraw.Draw(image)
-    x0, y0, step_x, step_y, cell_w, cell_h = 90, 85, 180, 110, 176, 106
     player_colors = {player_id: TOKENS[i % len(TOKENS)] for i, player_id in enumerate(game.order)}
     player_numbers = {player_id: i + 1 for i, player_id in enumerate(game.order)}
     draw.rounded_rectangle((64, 58, 1732, 1095), radius=16, fill="#d7e2e5")
-    tile_rects: dict[int, tuple[int, int, int, int]] = {}
     for tile in BOARD:
-        col, row = _coords(tile.index)
-        x, y = x0 + col * step_x, y0 + row * step_y
-        width, height = cell_w, cell_h
-        if col == 0 and 0 < row < 8:
-            width = 300
-        elif col == 8 and 0 < row < 8:
-            x -= 124
-            width = 300
-        elif row == 0 and 1 < col < 7:
-            height = 165
-        elif row == 8 and 1 < col < 7:
-            y -= 60
-            height = 166
-        tile_rects[tile.index] = x, y, width, height
-    for tile in BOARD:
-        x, y, tile_w, tile_h = tile_rects[tile.index]
+        x, y, tile_w, tile_h = _tile_rect(tile.index)
         deed = game.deeds.get(tile.index)
         border = player_colors[deed.owner] if deed and deed.owner else "#506874"
         draw.rounded_rectangle((x, y, x + tile_w, y + tile_h), radius=5,
@@ -301,11 +299,10 @@ def render_board(game: Game) -> bytes:
                 draw.rounded_rectangle((x + 3, y + 3, x + tile_w - 3, y + tile_h - 3),
                                        radius=5, outline="#e0a521", width=4)
     for tile in BOARD:
-        x, y, tile_w, tile_h = tile_rects[tile.index]
+        x, y, tile_w, tile_h = _tile_rect(tile.index)
         _player_arrows(draw, game, tile, x, y, tile_w, tile_h, player_numbers)
 
-    left, top = 390, 250
-    right, bottom = 1405, 905
+    left, top, right, bottom = CENTER_RECT
     draw.rounded_rectangle((left, top, right, bottom), radius=9, fill="white")
     draw.rounded_rectangle((left, top, right, top + 155), radius=9, fill=INK)
     draw.rectangle((left, top + 143, right, top + 155), fill=INK)
