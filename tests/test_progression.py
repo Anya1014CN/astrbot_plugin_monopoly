@@ -267,3 +267,18 @@ class ProgressionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(g.players["a"].cash, 1700)
         self.assertEqual(g.phase, "buy")
         self.assertEqual(g.pending_tile, 14)
+
+    async def test_finished_game_send_failure_does_not_claim_game_still_exists(self):
+        g = self.game
+        async def fail(board, message, *, menu=None):
+            raise RuntimeError("image rejected")
+        self.io.combine_state_markdown = True
+        self.io.send_state_update = fail
+        self.manager._close(g)
+        g.phase = "finished"
+        g.queued_messages = []
+        with self.assertLogs("astrbot_plugin_monopoly.engine", level="ERROR"):
+            await self.manager._publish_change(g, True)
+        self.assertIn("本局已结束", self.words())
+        self.assertNotIn("本群对局已保留", self.words())
+        self.assertEqual(self.io.images, [])

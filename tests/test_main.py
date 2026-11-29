@@ -209,6 +209,7 @@ class OfficialContext:
     def __init__(self):
         self.sent = []
         self.payloads = []
+        self.material_requests = []
         OfficialContext.current = self
 
     async def send_message(self, origin, chain):
@@ -223,7 +224,8 @@ class OfficialEvent(Event):
         self._interaction = interaction
         self.unified_msg_origin = "qq_official:GroupMessage:group-openid"
         self.context = OfficialContext.current
-        self.bot.api = types.SimpleNamespace(post_group_message=self._post_group_message)
+        self.bot.api = types.SimpleNamespace(post_group_message=self._post_group_message,
+                                             _http=types.SimpleNamespace(request=self._material_request))
 
     def get_group_id(self):
         return "group-openid"
@@ -233,6 +235,16 @@ class OfficialEvent(Event):
 
     def get_button_interaction(self):
         return self._interaction
+
+    async def _material_request(self, route, **kwargs):
+        self.context.material_requests.append((route.method, route.path, kwargs))
+        if route.path.endswith("/prepare"):
+            return {"upload_id": "mock-upload", "presigned_url": "https://upload.qq.example/test"}
+        if route.path.endswith("/complete"):
+            return {"image_id": "mock-image", "url": "qqbot-media://image/v1/mock-token"}
+        if route.method == "DELETE":
+            return {}
+        raise ValueError("Unexpected mock API route")
 
     async def _post_group_message(self, **payload):
         assert ("msg_id" in payload) != ("event_id" in payload)
@@ -256,6 +268,13 @@ class OfficialEvent(Event):
 
 
 class EntryTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        import hashlib
+        patcher = patch("astrbot_plugin_monopoly.qqmedia._put_image",
+                        side_effect=lambda url, data: hashlib.md5(data).hexdigest())
+        self.put_image = patcher.start()
+        self.addCleanup(patcher.stop)
+
     async def test_qq_official_group_member_lookup_and_missing_name_reminder(self):
         with patch.dict(sys.modules, _astrbot_stubs()):
             for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):
@@ -281,8 +300,8 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                 joined.get_sender_name = lambda: ""
                 [item async for item in plugin.monopoly(joined)]
                 self.assertEqual(game.players["open-2"].name, "玩家2")
-                self.assertIn("QQ 未提供昵称", context.payloads[-1]["markdown"].content)
-                self.assertNotIn("玩家open-2", context.payloads[-1]["markdown"].content)
+                self.assertIn("QQ 未提供昵称", context.payloads[-1]["markdown"]["content"])
+                self.assertNotIn("玩家open-2", context.payloads[-1]["markdown"]["content"])
             finally:
                 await plugin.terminate()
                 for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):
@@ -376,8 +395,8 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(context.payloads[0]["msg_type"], 2)
                 self.assertEqual(context.payloads[0]["msg_id"], "message-1")
                 self.assertNotIn("event_id", context.payloads[0])
-                self.assertIn("创建房间后", context.payloads[0]["markdown"].content)
-                self.assertNotIn('<qqbot-at-user', context.payloads[0]["markdown"].content)
+                self.assertIn("创建房间后", context.payloads[0]["markdown"]["content"])
+                self.assertNotIn('<qqbot-at-user', context.payloads[0]["markdown"]["content"])
                 self.assertLess(len(plugin._entry()), 160)
                 self.assertIn("keyboard", context.payloads[0])
                 row = next(component for component in context.sent[-1][1].chain
@@ -536,7 +555,7 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(action["enter"])
                 self.assertTrue(action["data"].startswith("/大富翁 报价 "))
                 self.assertTrue(action["data"].endswith(" "))
-                self.assertIn("只补金额数字", payload["markdown"].content)
+                self.assertIn("只补金额数字", payload["markdown"]["content"])
                 command = action["data"] + "123"
                 self.assertEqual([r async for r in plugin.monopoly(OfficialEvent(command, "open-1"))], [])
                 self.assertEqual(game.phase, "trade")
@@ -630,17 +649,17 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                                                        "values": iter((3,))})()
                 await plugin.manager._phase_timer(game, "roll", game.phase_token, 0)
                 self.assertEqual(game.phase, "buy")
-                self.assertEqual(len(context.sent), 4)
-                image_messages = [chain for _, chain in context.sent
-                                  if any(hasattr(component, "data") and isinstance(component.data, bytes)
-                                         for component in chain.chain)]
-                self.assertEqual(len(image_messages), 1)
-                self.assertEqual(len(image_messages[0].chain), 1)
-                image_payloads = [payload for payload in context.payloads if payload["msg_type"] == 7]
-                self.assertEqual(len(image_payloads), 1)
-                self.assertTrue(all("markdown" not in payload for payload in image_payloads))
-                self.assertTrue(all("media" in payload for payload in image_payloads))
-                self.assertTrue(all(payload["content"] is None for payload in image_payloads))
+                self.assertEqual(len(context.sent), 3)
+                update = context.payloads[-1]
+                self.assertEqual(update["msg_type"], 2)
+                content = update["markdown"]["content"]
+                self.assertTrue(content.startswith("![大富翁 #2640px #1750px](qqbot-media://"))
+                self.assertIn("掷出 3", content)
+                self.assertIn(f'<qqbot-at-user id="{game.current_id}" />', content)
+                self.assertTrue(update["markdown"]["force_verify_image_resource"])
+                self.assertIn("keyboard", update)
+                self.assertEqual([p for p in context.payloads if p["msg_type"] == 7], [])
+                self.assertEqual(len([r for r in context.material_requests if r[0] == "DELETE"]), 1)
                 buttons = [component for _, chain in context.sent for component in chain.chain
                            if hasattr(component, "buttons")]
                 self.assertTrue(all(len(row.buttons) <= 2 for row in buttons))
@@ -649,16 +668,20 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                     action_id=buy.id, data=buy.action.data))
                 self.assertEqual([item async for item in plugin.monopoly_button(actor)], [])
                 self.assertEqual(game.deeds[3].owner, game.current_id)
-                button_images = [payload for payload in context.payloads
-                                 if payload["msg_type"] == 7 and "event_id" in payload]
-                self.assertEqual(len(button_images), 1)
-                self.assertTrue(all(payload["content"] is None for payload in button_images))
+                button_update = context.payloads[-1]
+                self.assertEqual(button_update["msg_type"], 2)
+                self.assertIn("event_id", button_update)
+                self.assertNotIn("msg_id", button_update)
+                self.assertIn("qqbot-media://", button_update["markdown"]["content"])
+                self.assertIn("keyboard", button_update)
+                self.assertEqual(len(context.sent), 4)
+                self.assertEqual(game.io.materials.pending_delete, set())
             finally:
                 await plugin.terminate()
                 for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):
                     sys.modules.pop(name, None)
 
-    async def test_qq_official_image_failure_keeps_phase_buttons(self):
+    async def test_qq_official_image_failure_reports_error_without_text_fallback(self):
         with patch.dict(sys.modules, _astrbot_stubs()):
             for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):
                 sys.modules.pop(name, None)
@@ -671,7 +694,7 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                 game = plugin.manager.games["group-openid"]
                 event = game.io.event
                 calls = 0
-                upload = event.upload_group_and_c2c_image
+                upload = game.io.materials.upload
 
                 async def fail_first(*args, **kwargs):
                     nonlocal calls
@@ -680,7 +703,7 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                         raise RuntimeError("image upload failed")
                     return await upload(*args, **kwargs)
 
-                event.upload_group_and_c2c_image = fail_first
+                game.io.materials.upload = fail_first
                 plugin.manager.rng = type("Dice", (), {"randint": lambda self, a, b: next(self.values),
                                                        "values": iter((3,))})()
                 await plugin.manager._phase_timer(game, "roll", game.phase_token, 0)
@@ -688,13 +711,87 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(game.phase, "buy")
                 self.assertEqual(len([payload for payload in context.payloads if payload["msg_type"] == 7]), 0)
                 last = context.sent[-1][1].chain
-                self.assertTrue(any(button.label == "购买地产"
-                                    for row in last if hasattr(row, "buttons") for button in row.buttons))
+                self.assertFalse(any(hasattr(row, "buttons") for row in last))
                 self.assertTrue(any("image upload failed" in getattr(component, "text", "")
                                     for component in last))
+                self.assertEqual(last[0].qq, game.current_id)
+                self.assertEqual(len(context.sent), 3)
+                self.assertFalse(any("qqbot-media://" in p.get("markdown", {}).get("content", "")
+                                     for p in context.payloads))
             finally:
                 await plugin.terminate()
                 for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):
+                    sys.modules.pop(name, None)
+
+    async def test_qq_markdown_resource_rejection_has_no_split_retry(self):
+        with patch.dict(sys.modules, _astrbot_stubs()):
+            names = ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial")
+            for name in names:
+                sys.modules.pop(name, None)
+            module = importlib.import_module(names[0])
+            context = OfficialContext()
+            plugin = module.MonopolyPlugin(context, {"player_count": 2})
+            try:
+                for text, sender in (("/大富翁 创建", "open-1"), ("/大富翁 加入", "open-2")):
+                    [r async for r in plugin.monopoly(OfficialEvent(text, sender))]
+                game = plugin.manager.games["group-openid"]
+                event = game.io.event
+                original = event.bot.api.post_group_message
+                rejected = []
+                async def post(**payload):
+                    if payload.get("markdown", {}).get("force_verify_image_resource"):
+                        rejected.append(payload)
+                        raise RuntimeError("QQ image resource transfer rejected")
+                    await original(**payload)
+                event.bot.api.post_group_message = post
+                plugin.manager.rng = type("Dice", (), {"randint": lambda self, a, b: 3})()
+                await plugin.manager._phase_timer(game, "roll", game.phase_token, 0)
+                self.assertEqual(len(rejected), 1)
+                self.assertEqual(len(context.payloads), 3)
+                notice = context.payloads[-1]["markdown"]["content"]
+                self.assertIn("transfer rejected", notice)
+                self.assertIn("qqbot-at-user", notice)
+                self.assertNotIn("keyboard", context.payloads[-1])
+                self.assertEqual(game.io.materials.pending_delete, set())
+                # A fresh /地图 retries the real current board as one Markdown, not old settlement.
+                event.bot.api.post_group_message = original
+                await plugin.manager.map(game.group_id, game.current_id)
+                retried = context.payloads[-1]
+                self.assertTrue(retried["markdown"]["force_verify_image_resource"])
+                self.assertIn("qqbot-media://", retried["markdown"]["content"])
+                self.assertEqual(retried["msg_type"], 2)
+            finally:
+                await plugin.terminate()
+                for name in names:
+                    sys.modules.pop(name, None)
+
+    async def test_qq_material_upload_keeps_original_reply_reference(self):
+        with patch.dict(sys.modules, _astrbot_stubs()):
+            names = ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial")
+            for name in names:
+                sys.modules.pop(name, None)
+            module = importlib.import_module(names[0])
+            context = OfficialContext()
+            plugin = module.MonopolyPlugin(context, {"player_count": 2})
+            try:
+                [r async for r in plugin.monopoly(OfficialEvent("/大富翁 创建", "open-1"))]
+                game = plugin.manager.games["group-openid"]
+                original_event = game.io.event
+                original_event.message_obj.message_id = "original-reference"
+                upload = game.io.materials.upload
+                async def rebind_during_upload(*args):
+                    result = await upload(*args)
+                    new_event = OfficialEvent("/大富翁 状态", "open-2")
+                    new_event.message_obj.message_id = "new-reference"
+                    game.io.bind_event(new_event)
+                    return result
+                game.io.materials.upload = rebind_during_upload
+                await plugin.manager.map(game.group_id, "open-1")
+                self.assertEqual(context.payloads[-1]["msg_id"], "original-reference")
+                self.assertEqual(game.io.materials.pending_delete, set())
+            finally:
+                await plugin.terminate()
+                for name in names:
                     sys.modules.pop(name, None)
 
     async def test_trade_help_has_copyable_examples(self):

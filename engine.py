@@ -300,10 +300,25 @@ class GameManager:
         if needs_image and callable(combined_sender) and game.queued_messages is not None:
             try:
                 board = game.io.render_board(game)
-                await combined_sender(board, self._combined_messages(game.queued_messages))
+                message = self._combined_messages(game.queued_messages)
+                if getattr(game.io, "combine_state_markdown", False):
+                    menu = next((menu for _, menu in reversed(game.queued_messages) if menu), None)
+                    await combined_sender(board, message, menu=menu)
+                else:
+                    await combined_sender(board, message)
                 game.queued_messages = None
                 return
-            except Exception:
+            except Exception as exc:
+                if getattr(game.io, "combine_state_markdown", False):
+                    LOG.exception("QQ combined Markdown state update failed")
+                    game.queued_messages = None
+                    status = ("本群对局已保留，请发送 /大富翁 地图 重试查看。"
+                              if self.games.get(game.group_id) is game else
+                              "本局已结束，最终图片未能发送，请查看此前的游戏记录。")
+                    await self._send_now(game, addressed_message(
+                        f"地图状态消息发送失败：{describe_error(exc)}。{status}",
+                        target or game.current_id))
+                    return
                 LOG.exception("Combined state update failed; retrying separate messages")
         if needs_image:
             await self._state_image(game, target)

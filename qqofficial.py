@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import logging
 import random
 import re
@@ -13,11 +12,11 @@ from typing import Any
 from astrbot.api.event import MessageChain
 import astrbot.api.message_components as Comp
 from astrbot.core.platform.sources.qqofficial.qqofficial_message_event import QQOfficialMessageEvent
-from botpy.types.message import MarkdownPayload
 
 from . import render
 from .buttons import Choice, menu_choices
 from .onebot import command_parts
+from .qqmedia import MarkdownMaterials
 
 BUTTON_PREFIX = "monopoly:"
 MENTION = re.compile(r'<qqbot-at-user\s+id="([^"]+)"\s*/?>')
@@ -48,6 +47,7 @@ def official_command_parts(event: Any) -> tuple[list[str], list[str]]:
 class QQOfficialIO:
     combine_queued_messages = True
     interactive_buttons = True
+    combine_state_markdown = True
 
     def __init__(self, event: Any, group_id: str) -> None:
         self.event = event
@@ -55,6 +55,7 @@ class QQOfficialIO:
         self.game: Any = None
         self.names: dict[str, str] = {}
         self.unresolved_names: set[str] = set()
+        self.materials = MarkdownMaterials()
 
     def bind_event(self, event: Any) -> None:
         self.event = event
@@ -70,14 +71,15 @@ class QQOfficialIO:
     async def send_entry(self, text: str) -> None:
         await self._send_markdown(entry_components(text, self.group_id))
 
-    def _reply_reference(self) -> dict[str, str]:
-        interaction = self.event.get_button_interaction()
+    def _reply_reference(self, event: Any = None) -> dict[str, str]:
+        event = event or self.event
+        interaction = event.get_button_interaction()
         if interaction is not None:
-            event_id = getattr(self.event.message_obj.raw_message, "event_id", None)
+            event_id = getattr(event.message_obj.raw_message, "event_id", None)
             if not event_id:
                 raise ValueError("QQ 按钮事件缺少 event_id，无法回复")
             return {"event_id": event_id}
-        msg_id = getattr(self.event.message_obj, "message_id", None)
+        msg_id = getattr(event.message_obj, "message_id", None)
         if not msg_id:
             raise ValueError("QQ 群消息缺少 msg_id，无法回复")
         return {"msg_id": msg_id}
@@ -97,7 +99,9 @@ class QQOfficialIO:
         }
 
     async def _send_markdown(self, components: list[Any], *, join_input: bool = False,
-                             amount_input: tuple[str, str] | None = None) -> None:
+                             amount_input: tuple[str, str] | None = None,
+                             verify_images: bool = False, reply_event: Any = None) -> None:
+        event = reply_event or self.event
         chain = MessageChain(chain=components, use_markdown_=True)
         content, *_ = await QQOfficialMessageEvent._parse_to_qqofficial(chain)
         if not content:
@@ -128,13 +132,15 @@ class QQOfficialIO:
         payload: dict[str, Any] = {
             "group_openid": self.group_id,
             "msg_type": 2,
-            "markdown": MarkdownPayload(content=content),
+            "markdown": {"content": content},
             "msg_seq": random.randint(1, 10000),
-            **self._reply_reference(),
+            **self._reply_reference(event),
         }
+        if verify_images:
+            payload["markdown"]["force_verify_image_resource"] = True
         if keyboard:
             payload["keyboard"] = keyboard
-        await self.event.bot.api.post_group_message(**payload)
+        await event.bot.api.post_group_message(**payload)
 
     async def member_name(self, user_id: str) -> str:
         if user_id in self.names:
@@ -224,20 +230,26 @@ class QQOfficialIO:
                       Comp.Plain(" 点「填入报价」，在输入框末尾只补金额数字，然后发送。")]
         await self._send_markdown(components, amount_input=(token, user_id))
 
+    async def _send_image_markdown(self, data: bytes, components: list[Any]) -> None:
+        # Capture the event/API once so upload, reply reference and cleanup agree.
+        event = self.event
+        api = event.bot.api
+        image_id, reference, width, height = await self.materials.upload(api, data)
+        try:
+            image = Comp.Plain(f"![大富翁 #{width}px #{height}px]({reference})\n\n")
+            await self._send_markdown([image, *components], verify_images=True, reply_event=event)
+        finally:
+            await self.materials.cleanup(api, image_id)
+
+    async def send_state_update(self, board: bytes, message: list[dict[str, Any]],
+                                *, menu: str | None = None) -> None:
+        components = self._components(message)
+        if menu and self.game:
+            components.extend(self._rows(self.game, menu_choices(self.game, menu)))
+        await self._send_image_markdown(board, components)
+
     async def image(self, data: bytes) -> None:
-        media = await self.event.upload_group_and_c2c_image(
-            base64.b64encode(data).decode("ascii"),
-            QQOfficialMessageEvent.IMAGE_FILE_TYPE,
-            group_openid=self.group_id,
-        )
-        await self.event.bot.api.post_group_message(
-            group_openid=self.group_id,
-            msg_type=7,
-            media=media,
-            content=None,
-            msg_seq=random.randint(1, 10000),
-            **self._reply_reference(),
-        )
+        await self._send_image_markdown(data, [])
 
     @staticmethod
     def render_board(game: Any) -> bytes:
