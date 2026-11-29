@@ -27,7 +27,6 @@ def _query(label: str, command: str) -> Choice:
 def menu_choices(game: Game, menu: str) -> list[Choice]:
     if menu == "lobby":
         return [
-            Choice("加入", {"op": "join"}, "success"),
             Choice("退出", {"op": "leave"}),
             Choice("开始", {"op": "start"}, "primary"),
             _query("状态", "状态"),

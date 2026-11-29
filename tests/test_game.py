@@ -588,7 +588,7 @@ class BoundaryTests(unittest.IsolatedAsyncioTestCase):
 
         players = {str(i): Player(str(i), f"玩家{i}") for i in range(1, 4)}
         game = Game("group-openid", FakeIO(), Settings(player_count=3), players, list(players))
-        self.assertIn("加入", [choice.label for choice in menu_choices(game, "lobby")])
+        self.assertNotIn("加入", [choice.label for choice in menu_choices(game, "lobby")])
         game.phase = "buy"
         self.assertIn("购买地产", [choice.label for choice in menu_choices(game, "buy")])
         game.phase = "auction"

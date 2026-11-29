@@ -522,14 +522,22 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(game.players["open-1"].name, "玩家1")
                 buttons = [button for component in context.sent[-1][1].chain
                            if hasattr(component, "buttons") for button in component.buttons]
-                join = next(button for button in buttons if button.label == "加入")
-                callback = types.SimpleNamespace(action_id=join.id, data=join.action.data)
-                other = OfficialEvent("", "open-2", callback)
-                self.assertEqual([item async for item in plugin.monopoly_button(other)], [])
-                self.assertTrue(other.stopped)
+                self.assertNotIn("加入", [button.label for button in buttons])
+                old_join_data = {"g": "group-openid", "n": game.game_id,
+                                 "t": game.phase_token, "op": "join"}
+                legacy = OfficialEvent("", "open-2", types.SimpleNamespace(
+                    action_id="monopoly:join_legacy", data=old_join_data))
+                self.assertIn("/大富翁 加入", [item async for item in plugin.monopoly_button(legacy)][0])
+                self.assertEqual(len(game.players), 1)
+
+                joined = OfficialEvent("/大富翁 加入", "open-2")
+                joined.get_sender_name = lambda: "小红"
+                self.assertEqual([item async for item in plugin.monopoly(joined)], [])
+                self.assertTrue(joined.stopped)
                 self.assertEqual(len(game.players), 2)
+                self.assertEqual(game.players["open-2"].name, "小红")
                 stale = OfficialEvent("", "open-3", types.SimpleNamespace(
-                    action_id=join.id, data={**join.action.data, "n": "old-game"}))
+                    action_id="monopoly:join_legacy", data={**old_join_data, "n": "old-game"}))
                 self.assertIn("已结束的对局", [item async for item in plugin.monopoly_button(stale)][0])
                 self.assertEqual(len(game.players), 2)
 
@@ -546,7 +554,7 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(any(hasattr(component, "buttons") for _, chain in context.sent
                                     for component in chain.chain))
                 expired = OfficialEvent("", "open-3", types.SimpleNamespace(
-                    action_id=join.id, data=join.action.data))
+                    action_id="monopoly:join_legacy", data=old_join_data))
                 self.assertIn("下一阶段", [item async for item in plugin.monopoly_button(expired)][0])
             finally:
                 await plugin.terminate()

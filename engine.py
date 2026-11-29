@@ -275,7 +275,7 @@ class GameManager:
         if len(game.players) == game.settings.player_count:
             parts.append("\n人数已满，正在抽签开局。")
         elif len(game.players) >= 2:
-            parts.append("\n满员后自动开局；房主也可发送 /大富翁 开始。")
+            parts.append("\n其他玩家发送 /大富翁 加入；满员自动开局，房主也可发送 /大富翁 开始。")
         else:
             parts.append("\n发送 /大富翁 加入；至少 2 人后房主可手动开始。")
         return player_message(*parts)
