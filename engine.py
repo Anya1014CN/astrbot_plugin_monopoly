@@ -66,6 +66,7 @@ class Settings:
     choice_seconds: int = 60
     auction_seconds: int = 30
     inactivity_minutes: int = 60
+    free_parking_bonus: int = 0
 
     @classmethod
     def from_mapping(cls, values: Any) -> "Settings":
@@ -76,6 +77,8 @@ class Settings:
         if min(settings.roll_delay_seconds, settings.jail_roll_delay_seconds, settings.choice_seconds,
                settings.auction_seconds, settings.inactivity_minutes) < 1:
             raise ValueError("超时时长须大于 0")
+        if settings.free_parking_bonus < 0:
+            raise ValueError("免费停车奖励不能为负数")
         return settings
 
 
@@ -695,6 +698,27 @@ class GameManager:
             await self._say(game, player_message(player, " 前往监狱，下回合可交 ¥50 保释或掷出 6。"))
             await self._next_turn(game)
             return
+        elif tile.kind == "jail":
+            inmates = [game.players[user_id] for user_id in game.active()
+                       if game.players[user_id].jailed]
+            if inmates:
+                parts: list[str | Player] = [player, " 来到监狱探访区。当前关押："]
+                for index, inmate in enumerate(inmates):
+                    parts.extend(("、" if index else "", inmate))
+                parts.append("；你只是探访，不会入狱。")
+                await self._say(game, player_message(*parts))
+            else:
+                await self._say(game, player_message(player,
+                    " 来到监狱探访区，目前无人关押；你只是探访，不会入狱。"))
+        elif tile.kind == "free":
+            bonus = game.settings.free_parking_bonus
+            if bonus:
+                player.cash += bonus
+                await self._say(game, player_message(player,
+                    f" 停在免费停车场，领取本群房规奖励 ¥{bonus}。"))
+            else:
+                await self._say(game, player_message(player,
+                    " 停在免费停车场，免费休息；不收费用，也没有额外奖励。"))
         elif tile.kind in {"chance", "community"} and depth == 0:
             if await self._event(game, tile.kind, dice_total):
                 return

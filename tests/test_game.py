@@ -295,6 +295,43 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
         await self.manager.action("100", "1", "结束回合", [])
         self.assertEqual(game.current_id, "2")
 
+    async def test_jail_visit_and_optional_free_parking_bonus(self):
+        game = await self.start()
+        game.players["1"].position = 7
+        game.players["2"].jailed = True
+        self.manager.rng = FixedRandom([1])
+        await self.auto_roll(game)
+        self.assertEqual(game.players["1"].position, 8)
+        self.assertFalse(game.players["1"].jailed)
+        visit = "".join(part["data"]["text"] for message in self.io.messages
+                        if isinstance(message, list) for part in message if part["type"] == "text")
+        self.assertIn("来到监狱探访区", visit)
+        self.assertIn("你只是探访，不会入狱", visit)
+
+        game.phase = "roll"
+        game.players["1"].position = 15
+        game.settings = Settings(player_count=2, free_parking_bonus=120)
+        self.manager.rng = FixedRandom([1])
+        cash_before = game.players["1"].cash
+        await self.auto_roll(game)
+        self.assertEqual(game.players["1"].position, 16)
+        self.assertEqual(game.players["1"].cash, cash_before + 120)
+        all_text = "".join(part["data"]["text"] for message in self.io.messages
+                           if isinstance(message, list) for part in message if part["type"] == "text")
+        self.assertIn("房规奖励 ¥120", all_text)
+
+        game = await self.start(group="200")
+        game.players["1"].position = 15
+        self.manager.rng = FixedRandom([1])
+        await self.auto_roll(game)
+        self.assertEqual(game.players["1"].cash, 1500)
+        all_text = "".join(part["data"]["text"] for message in self.io.messages
+                           if isinstance(message, list) for part in message if part["type"] == "text")
+        self.assertIn("没有额外奖励", all_text)
+
+        with self.assertRaisesRegex(ValueError, "免费停车奖励"):
+            Settings.from_mapping({"free_parking_bonus": -1})
+
     async def test_bankruptcy_and_unbounded_rounds(self):
         game = await self.start()
         game.players["1"].cash = 0
@@ -696,10 +733,12 @@ class BoundaryTests(unittest.IsolatedAsyncioTestCase):
 
         players = {str(i): Player(str(i), f"玩家{i}", position=24) for i in range(1, 7)}
         game = Game("100", FakeIO(), Settings(player_count=6), players, list(players))
+        game.deeds[1].owner = "1"
         with Image.open(io.BytesIO(render_board(game))) as image:
-            self.assertEqual(image.size, (1240, 1190))
+            self.assertEqual(image.size, (1620, 990))
             # Six distinct markers remain visible above the top-right tile (24).
-            colors = {image.getpixel((x, 85)) for x in range(1016, 1120)}
+            colors = {image.getpixel((x, 55)) for x in range(1370, 1525)}
             self.assertGreaterEqual(len(colors), 6)
+            self.assertEqual(image.getpixel((1222, 871)), (220, 70, 59))
         with Image.open(io.BytesIO(render_status(game))) as image:
             self.assertEqual(image.size, (1240, 1130))
