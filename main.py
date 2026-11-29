@@ -43,14 +43,21 @@ class MonopolyPlugin(star.Star):
         author_data = raw_data.get("author", {}) if isinstance(raw_data, dict) else {}
         author = getattr(raw, "author", None)
         getter = getattr(event, "get_sender_group_nickname", None)
+        try:
+            group_name = getter() if callable(getter) else None
+        except Exception:
+            group_name = None
         candidates = [
-            getter() if callable(getter) else None,
+            group_name,
             getattr(author, "member_nickname", None),
+            getattr(author, "nickname", None),
             author_data.get("member_nickname") if isinstance(author_data, dict) else None,
+            author_data.get("nickname") if isinstance(author_data, dict) else None,
             event.get_sender_name(),
         ]
         for name in candidates:
-            if isinstance(name, str) and name.strip():
+            if (isinstance(name, str) and name.strip() and
+                    name.strip() != f"玩家{str(event.get_sender_id())[-6:]}"):
                 return name.strip()
         return None
 
@@ -77,7 +84,7 @@ class MonopolyPlugin(star.Star):
     def _help() -> str:
         return (
             "开局：/大富翁 创建；其他人 /大富翁 加入。至少 2 人后房主可 /大富翁 开始，满员也会自动开始。\n"
-            "行动：轮到玩家后机器人自动掷骰。落在银行空地可 /大富翁 购买 或 /大富翁 放弃。"
+            "行动：轮到玩家后机器人自动掷一枚六面骰。落在银行空地可 /大富翁 购买 或 /大富翁 放弃。"
             "竞拍示例：/大富翁 出价 100；退出竞拍：/大富翁 弃拍。\n"
             "经营示例：/大富翁 建房 01；也可把“建房”换成“卖房”“抵押”“赎回”。"
             "交易示例：/大富翁 交易 @对方 买 01 100（你付 ¥100 买对方 01 号地）；"
@@ -133,7 +140,8 @@ class MonopolyPlugin(star.Star):
             else:
                 result = f"大富翁操作失败：{describe_error(exc)}。本群尚未创建游戏。"
         if result:
-            yield self._reply(event, result)
+            yield (event.plain_result(result) if result in {self._help(), trade_help()}
+                   else self._reply(event, result))
 
     async def _dispatch(self, event: AstrMessageEvent) -> str:
         official = self._official(event)

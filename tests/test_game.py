@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import random
 import unittest
 
 from PIL import Image
@@ -16,11 +17,13 @@ from astrbot_plugin_monopoly.render import _asset_badges, render_board, render_e
 class FixedRandom:
     def __init__(self, dice: list[int] | None = None) -> None:
         self.dice = iter(dice or [1] * 30)
+        self.rolls = 0
 
     def shuffle(self, values):
         return None
 
     def randint(self, low, high):
+        self.rolls += 1
         return next(self.dice)
 
     def choice(self, values):
@@ -31,9 +34,7 @@ class FakeIO:
     def __init__(self, *, fail_images=False) -> None:
         self.messages = []
         self.images = []
-        self.image_targets = []
         self.batches = []
-        self.batch_targets = []
         self.events = []
         self.fail_images = fail_images
 
@@ -41,18 +42,16 @@ class FakeIO:
         self.messages.append(message)
         self.events.append("text")
 
-    async def image(self, data, *, target):
+    async def image(self, data):
         if self.fail_images:
             raise RuntimeError("image transport failed")
         self.images.append(data)
-        self.image_targets.append(target)
         self.events.append("image")
 
-    async def send_images(self, *data, target):
+    async def send_images(self, *data):
         if self.fail_images:
             raise RuntimeError("image transport failed")
         self.batches.append(data)
-        self.batch_targets.append(target)
         self.images.extend(data)
         self.events.append("state_images")
 
@@ -71,7 +70,7 @@ class FakeIO:
 
 class GameTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.manager = GameManager(rng=FixedRandom([1, 2, 1, 2, 1, 2, 1, 2]))
+        self.manager = GameManager(rng=FixedRandom([3] * 30))
         self.io = FakeIO()
         self.settings = Settings(player_count=2)
 
@@ -82,12 +81,14 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
         io = io or self.io
         self.assertEqual(await self.manager.create(group, "1", io, self.settings), "")
         self.assertEqual(await self.manager.join(group, "2"), "")
-        return self.manager.games[group]
+        game = self.manager.games[group]
+        game.prices = {tile.index: tile.price for tile in BOARD if tile.purchasable}
+        return game
 
     async def auto_roll(self, game):
         await self.manager._phase_timer(game, "roll", game.phase_token, 0)
 
-    async def test_start_roll_purchase_rent_and_double_roll_rejected(self):
+    async def test_start_single_roll_purchase_and_rent(self):
         game = await self.start()
         self.assertEqual(game.phase, "roll")
         self.assertEqual(self.io.batches, [])
@@ -95,6 +96,7 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("自动掷出", await self.manager.action("100", "1", "掷骰", []))
         self.assertEqual(game.phase, "roll")
         await self.auto_roll(game)
+        self.assertEqual(self.manager.rng.rolls, 1)
         self.assertTrue(self.io.images[0].startswith(b"\x89PNG"))
         self.assertEqual(self.io.batches[-1][1], render_status(game))
         self.assertEqual(game.phase, "buy")
@@ -125,8 +127,8 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(self.io.batches[-2][1], self.io.batches[-1][1])
         self.assertIn("地块不存在", await self.manager.action("100", "1", "建房", ["99"]))
         self.assertEqual(len(self.io.batches), count + 2)
-        game.deeds[1].owner = "1"
-        game.deeds[6].owner = "1"
+        for index in color_group("coral"):
+            game.deeds[index].owner = "1"
         await self.manager.action("100", "1", "建房", ["1"])
         self.assertEqual(len(self.io.batches), count + 3)
         self.assertEqual(game.deeds[1].buildings, 1)
@@ -194,7 +196,7 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
         game.phase = "manage"
         self.assertEqual(await self.manager.action("100", "1", "建房", ["1"]), "")
         self.assertIn("均衡", await self.manager.action("100", "1", "建房", ["1"]))
-        self.assertIn("全部建筑", await self.manager.action("100", "1", "抵押", ["3"]))
+        self.assertIn("全部建筑", await self.manager.action("100", "1", "抵押", ["13"]))
         self.assertEqual(await self.manager.action("100", "1", "卖房", ["1"]), "")
         self.assertEqual(await self.manager.action("100", "1", "抵押", ["1"]), "")
         self.assertTrue(game.deeds[1].mortgaged)
@@ -278,11 +280,26 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(game.players["1"].jailed)
         self.assertEqual(game.players["1"].cash, 1450)
 
+    async def test_single_six_releases_from_jail_without_extra_turn(self):
+        game = await self.start()
+        game.players["1"].jailed = True
+        game.players["1"].position = 8
+        from astrbot_plugin_monopoly.render import _phase_status
+        self.assertIn("15 秒后掷骰", _phase_status(game)[1])
+        self.manager.rng = FixedRandom([6])
+        await self.auto_roll(game)
+        self.assertEqual(self.manager.rng.rolls, 1)
+        self.assertFalse(game.players["1"].jailed)
+        self.assertEqual(game.players["1"].position, 14)
+        game.phase = "manage"
+        await self.manager.action("100", "1", "结束回合", [])
+        self.assertEqual(game.current_id, "2")
+
     async def test_bankruptcy_and_unbounded_rounds(self):
         game = await self.start()
         game.players["1"].cash = 0
         self.assertFalse(await self.manager._charge(game, "1", 100))
-        await self.manager._next_turn(game, skip_extra=True)
+        await self.manager._next_turn(game)
         self.assertNotIn("100", self.manager.games)
         self.assertTrue(any("获胜者" in str(message) for message in self.io.messages))
 
@@ -308,12 +325,12 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
         await self.manager.end("100")
         self.assertIn("101", self.manager.games)
 
-    async def test_event_image_targets_current_player(self):
+    async def test_event_image_and_map_are_rendered(self):
         game = await self.start()
         await self.manager._event_image(game, "机会", "获得奖金")
-        self.assertEqual(self.io.image_targets[-1], game.current_id)
+        self.assertTrue(self.io.images[-1].startswith(b"\x89PNG"))
         await self.manager.map("100", "2")
-        self.assertEqual(self.io.batch_targets[-1], "2")
+        self.assertEqual(len(self.io.batches[-1]), 2)
 
     async def test_scheduled_roll_and_lobby_inactivity_timeouts(self):
         fast = Settings(player_count=2, roll_delay_seconds=0)
@@ -431,6 +448,51 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
 
 
 class BoundaryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_colors_are_evenly_spaced_and_each_game_has_its_own_prices(self):
+        for color in {tile.color for tile in BOARD if tile.kind == "street"}:
+            indices = color_group(color)
+            self.assertEqual(len(indices), 3)
+            gaps = [(indices[(i + 1) % 3] - indices[i]) % len(BOARD) for i in range(3)]
+            self.assertLessEqual(max(gaps), 12)
+
+        manager = GameManager(rng=FixedRandom([3] * 8), price_rng=random.Random(7))
+        try:
+            await manager.create("a", "1", FakeIO(), Settings(player_count=2))
+            await manager.create("b", "1", FakeIO(), Settings(player_count=2))
+            first, second = manager.games["a"], manager.games["b"]
+            self.assertNotEqual(first.prices, second.prices)
+            self.assertEqual(set(first.prices), {tile.index for tile in BOARD if tile.purchasable})
+            self.assertTrue(all(price > 0 and price % 10 == 0 for price in first.prices.values()))
+            first.deeds[1].owner = "1"
+            self.assertEqual(first.net_worth("1"), 1500 + first.price(1))
+            self.assertNotEqual(render_board(first), render_board(second))
+            await manager.join("a", "2")
+            await manager._phase_timer(first, "roll", first.phase_token, 0)
+            self.assertEqual(first.pending_tile, 3)
+            from astrbot_plugin_monopoly.render import _phase_status
+            self.assertIn(f"¥{first.price(3)}", _phase_status(first)[1])
+            self.assertEqual(await manager.action("a", "1", "购买", []), "")
+            self.assertEqual(first.players["1"].cash, 1500 - first.price(3))
+            self.assertEqual(first.deeds[3].acquisition_price, first.price(3))
+            self.assertEqual(await manager.action("a", "1", "抵押", ["1"]), "")
+            self.assertEqual(first.players["1"].cash,
+                             1500 - first.price(3) + first.price(1) // 2)
+        finally:
+            await manager.shutdown()
+
+    async def test_qq_price_button_uses_current_game_price(self):
+        from astrbot_plugin_monopoly.engine import Game, Player
+
+        game = Game("g", FakeIO(), Settings(player_count=2),
+                    {"1": Player("1", "甲"), "2": Player("2", "乙")}, ["1", "2"])
+        game.deeds[1].owner = "2"
+        game.prices[1] = 130
+        title, choices = wizard_choices(game, "1", {
+            "op": "nav", "step": "price", "to": "2", "mode": "buy", "tile": 1,
+        })
+        self.assertIn("选择议价金额", title)
+        self.assertIn("¥130", [choice.label for choice in choices])
+
     async def test_build_menu_only_shows_currently_legal_properties(self):
         from astrbot_plugin_monopoly.engine import Game, Player, building_restriction
 
@@ -458,12 +520,12 @@ class BoundaryTests(unittest.IsolatedAsyncioTestCase):
                          set(color_group("coral")) - {1})
         self.assertEqual(building_restriction(game, "1", 1), "同色地产须均衡建造。")
 
-        game.deeds[3].mortgaged = True
+        game.deeds[13].mortgaged = True
         title, choices = wizard_choices(game, "1", data)
         self.assertIn("没有可建房", title)
         self.assertEqual(choices, [])
 
-        game.deeds[3].mortgaged = False
+        game.deeds[13].mortgaged = False
         game.players["1"].cash = 0
         title, choices = wizard_choices(game, "1", data)
         self.assertIn("现金", title)
@@ -615,13 +677,11 @@ class BoundaryTests(unittest.IsolatedAsyncioTestCase):
         io = OneBotIO(bot, "99", "100")
         self.assertEqual(await io.member_name("2"), "群名片")
         await io.group([{"type": "at", "data": {"qq": "2"}}])
-        await io.image(b"\x89PNG", target="2")
-        await io.send_images(b"\x89PNG-A", b"\x89PNG-B", target="2")
+        await io.image(b"\x89PNG")
+        await io.send_images(b"\x89PNG-A", b"\x89PNG-B")
         self.assertEqual(bot.sent[0]["message"][0]["type"], "at")
-        self.assertEqual(bot.sent[1]["message"][0], {"type": "at", "data": {"qq": "2"}})
-        self.assertTrue(bot.sent[1]["message"][2]["data"]["file"].startswith("base64://"))
-        self.assertEqual([segment["type"] for segment in bot.sent[2]["message"]],
-                         ["at", "text", "image", "image"])
+        self.assertTrue(bot.sent[1]["message"][0]["data"]["file"].startswith("base64://"))
+        self.assertEqual([segment["type"] for segment in bot.sent[2]["message"]], ["image", "image"])
 
     async def test_board_permissions_and_card_render(self):
         self.assertEqual(len(BOARD), 32)

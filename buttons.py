@@ -177,7 +177,7 @@ def wizard_choices(game: Game, user_id: str, data: dict[str, Any]) -> tuple[str,
                  for i in indices], data,
                  Choice("返回", {"op": "nav", "step": "asset", "to": target, "mode": "swap"})))
     if step == "price" and mode in {"buy", "sell"}:
-        price = BOARD[tile].price
+        price = game.price(tile)
         amounts = sorted({max(10, price // 2), price, price * 3 // 2, price * 2})
         payer = user_id if mode == "buy" else target
         choices = [Choice(f"¥{amount}", {"op": "command", "cmd": "交易", "to": target,

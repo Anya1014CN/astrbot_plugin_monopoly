@@ -83,14 +83,12 @@ class OneBotIO:
                 group_id=int(self.group_id), message=fallback, **self.routing
             ))
 
-    async def image(self, data: bytes, *, target: str) -> None:
-        await self.send_images(data, target=target)
+    async def image(self, data: bytes) -> None:
+        await self.send_images(data)
 
-    async def send_images(self, *data: bytes, target: str) -> None:
-        segments = [{"type": "at", "data": {"qq": target}},
-                    {"type": "text", "data": {"text": " 游戏图片"}}]
-        segments.extend({"type": "image", "data": {"file": "base64://" + base64.b64encode(item).decode("ascii")}}
-                        for item in data)
+    async def send_images(self, *data: bytes) -> None:
+        segments = [{"type": "image", "data": {"file": "base64://" + base64.b64encode(item).decode("ascii")}}
+                    for item in data]
         await self.group(segments)
 
     async def member_name(self, user_id: str) -> str:

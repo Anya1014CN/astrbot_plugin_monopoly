@@ -19,8 +19,8 @@ LOG = logging.getLogger(__name__)
 
 class GameIO(Protocol):
     async def group(self, message: str | list[dict[str, Any]], *, menu: str | None = None) -> None: ...
-    async def image(self, data: bytes, *, target: str) -> None: ...
-    async def send_images(self, *data: bytes, target: str) -> None: ...
+    async def image(self, data: bytes) -> None: ...
+    async def send_images(self, *data: bytes) -> None: ...
     async def member_name(self, user_id: str) -> str: ...
     def render_board(self, game: "Game") -> bytes: ...
     def render_status(self, game: "Game") -> bytes: ...
@@ -52,26 +52,10 @@ def player_message(*parts: str | Player) -> list[dict[str, Any]]:
 
 def addressed_message(message: str | list[dict[str, Any]], user_id: str) -> list[dict[str, Any]]:
     parts = ([{"type": "text", "data": {"text": message}}] if isinstance(message, str) else message)
-    addressed: list[dict[str, Any]] = []
-    line_start = True
-    for part_index, part in enumerate(parts):
-        if part.get("type") == "at":
-            addressed.append(part)
-            line_start = False
-            continue
-        if part.get("type") != "text":
-            addressed.append(part)
-            continue
-        chunks = str(part.get("data", {}).get("text", "")).splitlines(keepends=True)
-        for chunk_index, chunk in enumerate(chunks):
-            next_is_at = (chunk_index == len(chunks) - 1 and part_index + 1 < len(parts)
-                          and parts[part_index + 1].get("type") == "at")
-            if line_start and chunk.strip() and not next_is_at:
-                addressed.append({"type": "at", "data": {"qq": user_id}})
-                addressed.append({"type": "text", "data": {"text": " "}})
-            addressed.append({"type": "text", "data": {"text": chunk}})
-            line_start = chunk.endswith("\n")
-    return addressed
+    if parts and parts[0].get("type") == "at":
+        return parts
+    return [{"type": "at", "data": {"qq": user_id}},
+            {"type": "text", "data": {"text": " "}}] + parts
 
 
 @dataclass(frozen=True)
@@ -143,14 +127,13 @@ class Game:
     settings: Settings
     players: dict[str, Player]
     order: list[str]
+    prices: dict[int, int] = field(default_factory=dict)
     host_id: str = ""
     manual_names: set[str] = field(default_factory=set)
     game_id: str = field(default_factory=lambda: secrets.token_hex(6))
     phase: str = "lobby"
     round_no: int = 0
     turn_index: int = 0
-    doubles_count: int = 0
-    extra_turn: bool = False
     pending_tile: int | None = None
     bids: dict[str, int] = field(default_factory=dict)
     withdrawn: set[str] = field(default_factory=set)
@@ -172,14 +155,17 @@ class Game:
     def active(self) -> list[str]:
         return [user_id for user_id in self.order if not self.players[user_id].bankrupt]
 
+    def price(self, index: int) -> int:
+        return self.prices.get(index, BOARD[index].price)
+
     def net_worth(self, user_id: str) -> int:
         total = self.players[user_id].cash
         for index, deed in self.deeds.items():
             if deed.owner == user_id:
                 tile = BOARD[index]
-                total += tile.price + deed.buildings * tile.house_cost
+                total += self.price(index) + deed.buildings * tile.house_cost
                 if deed.mortgaged:
-                    total -= tile.price // 2
+                    total -= self.price(index) // 2
         return total
 
 
@@ -201,10 +187,12 @@ def building_restriction(game: Game, user_id: str, index: int) -> str | None:
 
 
 class GameManager:
-    def __init__(self, *, rng: random.Random | None = None, clock=time.monotonic) -> None:
+    def __init__(self, *, rng: random.Random | None = None,
+                 price_rng: random.Random | None = None, clock=time.monotonic) -> None:
         self.games: dict[str, Game] = {}
         self.lock = asyncio.Lock()
         self.rng = rng or random.SystemRandom()
+        self.price_rng = price_rng or random.SystemRandom()
         self.clock = clock
 
     @staticmethod
@@ -243,7 +231,8 @@ class GameManager:
 
     async def _say(self, game: Game, message: str | list[dict[str, Any]], menu: str | None = None,
                    target: str | None = None) -> bool:
-        message = addressed_message(message, target or game.current_id)
+        if target:
+            message = addressed_message(message, target)
         if game.queued_messages is not None:
             game.queued_messages.append((message, menu))
             return True
@@ -291,9 +280,16 @@ class GameManager:
             parts.append("\n发送 /大富翁 加入；至少 2 人后房主可手动开始。")
         return player_message(*parts)
 
-    async def _image(self, game: Game, data: bytes, target: str | None = None) -> bool:
+    @staticmethod
+    def _name_reminder(game: Game, user_id: str) -> list[dict[str, Any]]:
+        if user_id not in getattr(game.io, "unresolved_names", set()):
+            return []
+        return player_message("\n", game.players[user_id],
+                              " QQ 未提供昵称，请发送 /大富翁 昵称 你的名字。")
+
+    async def _image(self, game: Game, data: bytes) -> bool:
         try:
-            await game.io.image(data, target=target or game.current_id)
+            await game.io.image(data)
             return True
         except Exception:
             LOG.exception("Monopoly image failed; text game continues")
@@ -305,21 +301,24 @@ class GameManager:
             status = game.io.render_status(game)
         except Exception as exc:
             LOG.exception("Monopoly state rendering failed")
-            await self._say(game, f"地图或玩家状态图生成失败：{describe_error(exc)}", target=target)
+            await self._say(game, f"地图或玩家状态图生成失败：{describe_error(exc)}",
+                            target=target or game.current_id)
             return False
         try:
-            await game.io.send_images(board, status, target=target or game.current_id)
+            await game.io.send_images(board, status)
             return True
         except Exception as exc:
             if getattr(game.io, "separate_images", False):
                 LOG.exception("Monopoly QQ official state image failed")
-                await self._say(game, f"地图或玩家状态图发送失败：{describe_error(exc)}", target=target)
+                await self._say(game, f"地图或玩家状态图发送失败：{describe_error(exc)}",
+                                target=target or game.current_id)
                 return False
             LOG.exception("Monopoly state images failed; retrying separately")
-            sent = await self._image(game, board, target)
-            sent = await self._image(game, status, target) and sent
+            sent = await self._image(game, board)
+            sent = await self._image(game, status) and sent
             if not sent:
-                await self._say(game, f"地图或玩家状态图发送失败：{describe_error(exc)}", target=target)
+                await self._say(game, f"地图或玩家状态图发送失败：{describe_error(exc)}",
+                                target=target or game.current_id)
             return sent
 
     async def _event_image(self, game: Game, title: str, description: str) -> None:
@@ -409,13 +408,18 @@ class GameManager:
                     name = await io.member_name(user_id)
                 except Exception:
                     name = f"QQ {user_id}"
-            game = Game(group_id, io, settings, {user_id: Player(user_id, name)}, [user_id], host_id=user_id)
+            prices = {tile.index: tile.price + 10 * self.price_rng.randint(
+                -max(2, tile.price // 40), max(2, tile.price // 40))
+                for tile in BOARD if tile.purchasable}
+            game = Game(group_id, io, settings, {user_id: Player(user_id, name)}, [user_id],
+                        prices=prices, host_id=user_id)
             bind_game = getattr(io, "bind_game", None)
             if callable(bind_game):
                 bind_game(game)
             self.games[group_id] = game
             self._touch(game)
-            await self._say(game, self._lobby_message(game, "大富翁房间已创建，等待报名。"), menu="lobby")
+            message = self._lobby_message(game, "大富翁房间已创建，等待报名。")
+            await self._say(game, message + self._name_reminder(game, user_id), menu="lobby")
             return ""
 
     async def join(self, group_id: str, user_id: str, display_name: str | None = None) -> str:
@@ -438,7 +442,9 @@ class GameManager:
             if len(game.players) == game.settings.player_count:
                 await self._start(game)
             else:
-                await self._say(game, self._lobby_message(game, "加入成功。"), menu="lobby", target=user_id)
+                message = self._lobby_message(game, "加入成功。")
+                await self._say(game, message + self._name_reminder(game, user_id),
+                                menu="lobby", target=user_id)
             return ""
 
     async def rename(self, group_id: str, user_id: str, name: str) -> str:
@@ -452,6 +458,7 @@ class GameManager:
             player = game.players[user_id]
             player.name = name
             game.manual_names.add(user_id)
+            getattr(game.io, "unresolved_names", set()).discard(user_id)
             self._touch(game)
             if game.phase == "lobby":
                 await self._say(game, self._lobby_message(game, "昵称已更新。"), menu="lobby", target=user_id)
@@ -548,6 +555,10 @@ class GameManager:
         for index, user_id in enumerate(game.order, 1):
             parts.extend((f"\n{index}. ", game.players[user_id]))
         parts.append("\n每人初始 ¥1500，无轮数上限。")
+        for user_id in game.order:
+            if user_id in getattr(game.io, "unresolved_names", set()):
+                parts.extend(("\n", game.players[user_id],
+                              " QQ 未提供昵称，请发送 /大富翁 昵称 你的名字。"))
         await self._say(game, player_message(*parts))
         await self._prompt_roll(game)
         if combine:
@@ -623,44 +634,31 @@ class GameManager:
 
     async def _roll(self, game: Game) -> None:
         player = game.players[game.current_id]
-        a, b = self.rng.randint(1, 6), self.rng.randint(1, 6)
-        total = a + b
+        total = self.rng.randint(1, 6)
         if player.jailed:
-            if a == b:
+            if total == 6:
                 player.jailed = False
                 player.jail_attempts = 0
-                await self._say(game, player_message(player, f" 掷出 {a}+{b}，双骰脱离监狱。"))
+                await self._say(game, player_message(player, " 掷出 6，离开监狱。"))
             else:
                 player.jail_attempts += 1
                 if player.jail_attempts < 3:
-                    await self._say(game, player_message(player, f" 掷出 {a}+{b}，未脱离监狱（{player.jail_attempts}/3）。"))
-                    await self._next_turn(game, skip_extra=True)
+                    await self._say(game, player_message(player, f" 掷出 {total}，未脱离监狱（{player.jail_attempts}/3）。"))
+                    await self._next_turn(game)
                     return
                 player.jailed = False
                 player.jail_attempts = 0
-                await self._say(game, player_message(player, " 第三次未掷出双骰，支付 ¥50 后移动。"))
+                await self._say(game, player_message(player, " 第三次未掷出 6，支付 ¥50 后移动。"))
                 if not await self._charge(game, player.user_id, 50):
-                    await self._next_turn(game, skip_extra=True)
+                    await self._next_turn(game)
                     return
-            game.doubles_count = 0
-            game.extra_turn = False
-        else:
-            game.doubles_count = game.doubles_count + 1 if a == b else 0
-            if game.doubles_count == 3:
-                player.position = 8
-                player.jailed = True
-                game.extra_turn = False
-                await self._say(game, player_message(player, " 连续三次掷出双骰，直接前往监狱。"))
-                await self._next_turn(game, skip_extra=True)
-                return
-            game.extra_turn = a == b
         old = player.position
         player.position = (old + total) % len(BOARD)
         if old + total >= len(BOARD):
             player.cash += 200
             await self._say(game, player_message(player, " 经过起点，领取薪水 ¥200。"))
         tile = BOARD[player.position]
-        await self._say(game, player_message(player, f" 掷出 {a}+{b}={total}，来到 {player.position} 号「{tile.name}」。"))
+        await self._say(game, player_message(player, f" 掷出 {total}，来到 {player.position} 号「{tile.name}」。"))
         await self._land(game, total)
 
     async def _land(self, game: Game, dice_total: int, depth: int = 0) -> None:
@@ -671,9 +669,9 @@ class GameManager:
             if deed.owner is None:
                 game.pending_tile = tile.index
                 self._phase(game, "buy", game.settings.choice_seconds)
-                prompt = (f" 「{tile.name}」售价 ¥{tile.price}。请选择购买或放弃，放弃后竞拍。"
+                prompt = (f" 「{tile.name}」售价 ¥{game.price(tile.index)}。请选择购买或放弃，放弃后竞拍。"
                           if getattr(game.io, "interactive_buttons", False) else
-                          f" 「{tile.name}」售价 ¥{tile.price}。发送 /大富翁 购买 或 /大富翁 放弃；放弃后竞拍。")
+                          f" 「{tile.name}」售价 ¥{game.price(tile.index)}。发送 /大富翁 购买 或 /大富翁 放弃；放弃后竞拍。")
                 await self._say(game, player_message(player, prompt), menu="buy")
                 return
             if deed.owner != player.user_id and not deed.mortgaged:
@@ -681,19 +679,19 @@ class GameManager:
                 owner = game.players[deed.owner]
                 await self._say(game, player_message(player, f" 来到「{tile.name}」，需向 ", owner, f" 支付租金 ¥{rent}。"))
                 if not await self._charge(game, player.user_id, rent, deed.owner):
-                    await self._next_turn(game, skip_extra=True)
+                    await self._next_turn(game)
                     return
         elif tile.kind == "tax":
             await self._say(game, player_message(player, " 支付市政税 ¥100。"))
             if not await self._charge(game, player.user_id, 100):
-                await self._next_turn(game, skip_extra=True)
+                await self._next_turn(game)
                 return
         elif tile.kind == "goto_jail":
             player.position = 8
             player.jailed = True
             player.jail_attempts = 0
-            await self._say(game, player_message(player, " 前往监狱，下回合可交 ¥50 保释或掷双骰。"))
-            await self._next_turn(game, skip_extra=True)
+            await self._say(game, player_message(player, " 前往监狱，下回合可交 ¥50 保释或掷出 6。"))
+            await self._next_turn(game)
             return
         elif tile.kind in {"chance", "community"} and depth == 0:
             if await self._event(game, tile.kind, dice_total):
@@ -724,7 +722,7 @@ class GameManager:
             if value >= 0:
                 player.cash += value
             elif not await self._charge(game, player.user_id, -value):
-                await self._next_turn(game, skip_extra=True)
+                await self._next_turn(game)
                 return True
         elif action == "go":
             player.position = 0
@@ -733,7 +731,7 @@ class GameManager:
             player.position = 8
             player.jailed = True
             player.jail_attempts = 0
-            await self._next_turn(game, skip_extra=True)
+            await self._next_turn(game)
             return True
         elif action == "rail":
             old = player.position
@@ -766,15 +764,16 @@ class GameManager:
         assert index is not None
         tile = BOARD[index]
         player = game.players[game.current_id]
-        if player.cash < tile.price:
+        price = game.price(index)
+        if player.cash < price:
             return "现金不足；可发送 /大富翁 放弃进入竞拍。"
-        player.cash -= tile.price
+        player.cash -= price
         deed = game.deeds[index]
         deed.owner = player.user_id
-        deed.acquisition_price = tile.price
+        deed.acquisition_price = price
         deed.acquisition_method = "购入"
         game.pending_tile = None
-        await self._say(game, player_message(player, f" 购买 {tile.name}，支付 ¥{tile.price}，剩余 ¥{player.cash}。"))
+        await self._say(game, player_message(player, f" 购买 {tile.name}，支付 ¥{price}，剩余 ¥{player.cash}。"))
         await self._manage(game)
         return ""
 
@@ -895,12 +894,12 @@ class GameManager:
             if group and any(game.deeds[i].buildings for i in group):
                 return "抵押前须卖掉同色组的全部建筑。"
             deed.mortgaged = True
-            player.cash += tile.price // 2
-            message = f" 抵押 {tile.name}，获得 ¥{tile.price // 2}。"
+            player.cash += game.price(index) // 2
+            message = f" 抵押 {tile.name}，获得 ¥{game.price(index) // 2}。"
         else:
             if not deed.mortgaged:
                 return "该地块没有抵押。"
-            cost = math.ceil(tile.price * 0.55)
+            cost = math.ceil(game.price(index) * 0.55)
             if player.cash < cost:
                 return f"赎回需要 ¥{cost}，现金不足。"
             deed.mortgaged = False
@@ -1065,7 +1064,7 @@ class GameManager:
                 break
             if deed.owner == debtor_id and not deed.mortgaged:
                 deed.mortgaged = True
-                player.cash += BOARD[index].price // 2
+                player.cash += game.price(index) // 2
         if player.cash >= amount:
             player.cash -= amount
             if creditor_id:
@@ -1088,7 +1087,7 @@ class GameManager:
         await self._say(game, player_message(player, f" 无力偿付 ¥{amount}，已破产。"))
         return False
 
-    async def _next_turn(self, game: Game, *, skip_extra: bool = False) -> None:
+    async def _next_turn(self, game: Game) -> None:
         if self.games.get(game.group_id) is not game:
             return
         player = game.players[game.current_id]
@@ -1097,13 +1096,6 @@ class GameManager:
         if len(game.active()) <= 1:
             await self._finish(game)
             return
-        if game.extra_turn and not skip_extra and not player.bankrupt and not player.jailed:
-            game.extra_turn = False
-            await self._say(game, player_message(player, " 掷出双骰，获得额外一回合。"))
-            await self._prompt_roll(game)
-            return
-        game.extra_turn = False
-        game.doubles_count = 0
         old_index = game.turn_index
         for offset in range(1, len(game.order) + 1):
             index = (old_index + offset) % len(game.order)

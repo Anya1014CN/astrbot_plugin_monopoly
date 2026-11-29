@@ -111,6 +111,15 @@ def _astrbot_stubs():
     botpy_types = types.ModuleType("botpy.types")
     botpy_message = types.ModuleType("botpy.types.message")
     botpy_message.MarkdownPayload = MarkdownPayload
+    botpy_http = types.ModuleType("botpy.http")
+
+    class Route:
+        def __init__(self, method, path, **params):
+            self.method = method
+            self.path = path
+            self.params = params
+
+    botpy_http.Route = Route
 
     star.Star = Star
     star.Context = object
@@ -139,6 +148,7 @@ def _astrbot_stubs():
         "botpy": botpy,
         "botpy.types": botpy_types,
         "botpy.types.message": botpy_message,
+        "botpy.http": botpy_http,
     }
 
 
@@ -246,6 +256,38 @@ class OfficialEvent(Event):
 
 
 class EntryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_qq_official_group_member_lookup_and_missing_name_reminder(self):
+        with patch.dict(sys.modules, _astrbot_stubs()):
+            for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):
+                sys.modules.pop(name, None)
+            module = importlib.import_module("astrbot_plugin_monopoly.main")
+            context = OfficialContext()
+            plugin = module.MonopolyPlugin(context, {"player_count": 3})
+            try:
+                created = OfficialEvent("/大富翁 创建", "open-1")
+                created.get_sender_name = lambda: ""
+
+                async def request(route):
+                    self.assertEqual(route.method, "GET")
+                    self.assertIn("/members/", route.path)
+                    return {"member_nickname": "群昵称"}
+
+                created.bot.api._http = types.SimpleNamespace(request=request)
+                [item async for item in plugin.monopoly(created)]
+                game = plugin.manager.games["group-openid"]
+                self.assertEqual(game.players["open-1"].name, "群昵称")
+
+                joined = OfficialEvent("/大富翁 加入", "open-2")
+                joined.get_sender_name = lambda: ""
+                [item async for item in plugin.monopoly(joined)]
+                self.assertEqual(game.players["open-2"].name, "玩家2")
+                self.assertIn("QQ 未提供昵称", context.payloads[-1]["markdown"].content)
+                self.assertNotIn("玩家open-2", context.payloads[-1]["markdown"].content)
+            finally:
+                await plugin.terminate()
+                for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):
+                    sys.modules.pop(name, None)
+
     async def test_qq_official_build_without_eligible_deed_replies_without_menu(self):
         with patch.dict(sys.modules, _astrbot_stubs()):
             for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):
@@ -335,8 +377,7 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(context.payloads[0]["msg_id"], "message-1")
                 self.assertNotIn("event_id", context.payloads[0])
                 self.assertIn("创建房间后", context.payloads[0]["markdown"].content)
-                self.assertIn('<qqbot-at-user id="open-1" />', context.payloads[0]["markdown"].content)
-                self.assertGreaterEqual(context.payloads[0]["markdown"].content.count('<qqbot-at-user id="open-1" />'), 4)
+                self.assertNotIn('<qqbot-at-user', context.payloads[0]["markdown"].content)
                 self.assertLess(len(plugin._entry()), 160)
                 self.assertIn("keyboard", context.payloads[0])
                 row = next(component for component in context.sent[-1][1].chain
@@ -420,6 +461,7 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                 game = plugin.manager.games["group-openid"]
                 game.order = ["open-1", "open-2"]
                 game.turn_index = 0
+                game.prices[1] = 60
                 game.deeds[1].owner = "open-2"
                 game.phase = "manage"
 
@@ -435,7 +477,9 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
 
                 await game.io.group("经营操作", menu="manage")
                 self.assertEqual((await click("交易", "open-1"))[0], [])
-                self.assertEqual((await click("玩家open-2", "open-1"))[0], [])
+                self.assertTrue(context.sent[-1][1].chain[0].text.startswith("选择要交易的玩家"))
+                self.assertEqual(context.sent[-1][1].chain[1].qq, "open-1")
+                self.assertEqual((await click("玩家2", "open-1"))[0], [])
                 self.assertEqual((await click("买地", "open-1"))[0], [])
                 self.assertEqual((await click("01 晨光路", "open-1"))[0], [])
                 reply, price_button = await click("¥60", "open-1")
@@ -475,7 +519,7 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual([item async for item in plugin.monopoly(created)], [])
                 self.assertTrue(created.stopped)
                 game = plugin.manager.games["group-openid"]
-                self.assertEqual(game.players["open-1"].name, "玩家open-1")
+                self.assertEqual(game.players["open-1"].name, "玩家1")
                 buttons = [button for component in context.sent[-1][1].chain
                            if hasattr(component, "buttons") for button in component.buttons]
                 join = next(button for button in buttons if button.label == "加入")
@@ -521,10 +565,9 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                     [item async for item in plugin.monopoly(OfficialEvent(text, sender))]
                 game = plugin.manager.games["group-openid"]
                 self.assertEqual(game.phase, "roll")
-                roller_id = game.current_id
                 self.assertEqual(len(context.sent), 2)
                 plugin.manager.rng = type("Dice", (), {"randint": lambda self, a, b: next(self.values),
-                                                       "values": iter((1, 2))})()
+                                                       "values": iter((3,))})()
                 await plugin.manager._phase_timer(game, "roll", game.phase_token, 0)
                 self.assertEqual(game.phase, "buy")
                 self.assertEqual(len(context.sent), 5)
@@ -538,10 +581,7 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(image_payloads), 2)
                 self.assertTrue(all("markdown" not in payload for payload in image_payloads))
                 self.assertTrue(all("media" in payload for payload in image_payloads))
-                self.assertTrue(all(f'<qqbot-at-user id="{roller_id}" />' in payload["content"]
-                                    for payload in image_payloads))
-                self.assertEqual([payload["content"].split()[-1] for payload in image_payloads],
-                                 ["地图", "玩家状态"])
+                self.assertTrue(all(payload["content"] is None for payload in image_payloads))
                 buttons = [component for _, chain in context.sent for component in chain.chain
                            if hasattr(component, "buttons")]
                 self.assertTrue(all(len(row.buttons) <= 2 for row in buttons))
@@ -553,8 +593,7 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                 button_images = [payload for payload in context.payloads
                                  if payload["msg_type"] == 7 and "event_id" in payload]
                 self.assertEqual(len(button_images), 2)
-                self.assertTrue(all(f'<qqbot-at-user id="{game.current_id}" />' in payload["content"]
-                                    for payload in button_images))
+                self.assertTrue(all(payload["content"] is None for payload in button_images))
             finally:
                 await plugin.terminate()
                 for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):
@@ -584,7 +623,7 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
 
                 event.upload_group_and_c2c_image = fail_first
                 plugin.manager.rng = type("Dice", (), {"randint": lambda self, a, b: next(self.values),
-                                                       "values": iter((1, 2))})()
+                                                       "values": iter((3,))})()
                 await plugin.manager._phase_timer(game, "roll", game.phase_token, 0)
                 self.assertEqual(calls, 2)
                 self.assertEqual(game.phase, "buy")
@@ -608,6 +647,7 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                 event = Event("/大富翁 帮助 交易")
                 reply = [item async for item in plugin.monopoly(event)]
                 self.assertTrue(event.stopped)
+                self.assertFalse(hasattr(reply[0], "chain"))
                 self.assertIn("/大富翁 交易 @对方 买 01 100", reply[0])
                 self.assertNotIn("<索取地块或->", reply[0])
             finally:

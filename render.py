@@ -149,12 +149,14 @@ def _phase_status(game: Game) -> tuple[str, str]:
         return "等待报名", f"已加入 {len(game.order)} / {game.settings.player_count} 人"
     current = game.players[game.current_id].name
     if game.phase == "roll":
+        delay = (game.settings.jail_roll_delay_seconds if game.players[game.current_id].jailed
+                 else game.settings.roll_delay_seconds)
         return "即将自动掷骰", (f"当前玩家：{current} · "
-                          f"{game.settings.roll_delay_seconds} 秒后掷骰 · "
+                          f"{delay} 秒后掷骰 · "
                           f"位于 {BOARD[game.players[game.current_id].position].name}")
     if game.phase == "buy" and game.pending_tile is not None:
         tile = BOARD[game.pending_tile]
-        return "等待购地", f"{current} 可购买 {tile.index:02d} {tile.name} · ¥{tile.price}"
+        return "等待购地", f"{current} 可购买 {tile.index:02d} {tile.name} · ¥{game.price(tile.index)}"
     if game.phase == "auction" and game.pending_tile is not None:
         tile = BOARD[game.pending_tile]
         high = max(game.bids.values(), default=0)
@@ -234,7 +236,7 @@ def render_board(game: Game) -> bytes:
             draw.rounded_rectangle((x + 55, y + 78, x + 103, y + 103), radius=3, fill="#b52e29")
             draw.text((x + 60, y + 79), "抵押", font=_font(13), fill="white")
         if tile.purchasable:
-            draw.text((x + 8, y + 84), f"¥{tile.price}", font=_font(15), fill=INK)
+            draw.text((x + 8, y + 84), f"¥{game.price(tile.index)}", font=_font(15), fill=INK)
         else:
             captions = {"go": "+¥200", "jail": "探访 / 关押", "free": "安全停靠",
                         "goto_jail": "立即入狱", "tax": "-¥100", "chance": "抽取事件",

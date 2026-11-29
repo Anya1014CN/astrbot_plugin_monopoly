@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import logging
 import random
 import re
 from typing import Any
@@ -14,17 +16,15 @@ from botpy.types.message import MarkdownPayload
 
 from . import render
 from .buttons import Choice, menu_choices
-from .engine import addressed_message
 from .onebot import command_parts
 
 BUTTON_PREFIX = "monopoly:"
 MENTION = re.compile(r'<qqbot-at-user\s+id="([^"]+)"\s*/?>')
+LOG = logging.getLogger(__name__)
 
 
-def entry_components(text: str, group_id: str, user_id: str) -> list[Any]:
-    components = [Comp.At(qq=part["data"]["qq"]) if part["type"] == "at"
-                  else Comp.Plain(part["data"]["text"])
-                  for part in addressed_message(text, user_id)]
+def entry_components(text: str, group_id: str) -> list[Any]:
+    components = [Comp.Plain(text)]
     components.append(Comp.ActionRow(buttons=[Comp.Button(
             id=f"{BUTTON_PREFIX}create",
             label="创建游戏",
@@ -52,6 +52,7 @@ class QQOfficialIO:
         self.group_id = group_id
         self.game: Any = None
         self.names: dict[str, str] = {}
+        self.unresolved_names: set[str] = set()
 
     def bind_event(self, event: Any) -> None:
         self.event = event
@@ -62,10 +63,10 @@ class QQOfficialIO:
     def remember_name(self, user_id: str, name: str | None) -> None:
         if name and name.strip():
             self.names[user_id] = name.strip()
+            self.unresolved_names.discard(user_id)
 
     async def send_entry(self, text: str) -> None:
-        await self._send_markdown(entry_components(text, self.group_id,
-                                                   str(self.event.get_sender_id())))
+        await self._send_markdown(entry_components(text, self.group_id))
 
     def _reply_reference(self) -> dict[str, str]:
         interaction = self.event.get_button_interaction()
@@ -97,7 +98,29 @@ class QQOfficialIO:
         await self.event.bot.api.post_group_message(**payload)
 
     async def member_name(self, user_id: str) -> str:
-        return self.names.get(user_id, f"玩家{user_id[-6:]}")
+        if user_id in self.names:
+            return self.names[user_id]
+        http = getattr(getattr(self.event.bot, "api", None), "_http", None)
+        if http is not None:
+            try:
+                from botpy.http import Route
+
+                route = Route("GET", "/v2/groups/{group_openid}/members/{member_openid}",
+                              group_openid=self.group_id, member_openid=user_id)
+                response = await asyncio.wait_for(http.request(route), timeout=3)
+                if isinstance(response, dict):
+                    member = response.get("data", response)
+                    if isinstance(member, dict):
+                        for key in ("member_nickname", "nickname", "member_name", "display_name",
+                                    "username", "name"):
+                            name = member.get(key)
+                            if isinstance(name, str) and name.strip():
+                                self.remember_name(user_id, name)
+                                return name.strip()
+            except Exception as exc:
+                LOG.debug("QQ group member profile unavailable: %s", exc)
+        self.unresolved_names.add(user_id)
+        return f"玩家{len(self.game.order) + 1 if self.game else 1}"
 
     @staticmethod
     def _components(message: str | list[dict[str, Any]]) -> list[Any]:
@@ -146,11 +169,13 @@ class QQOfficialIO:
     async def send_options(self, title: str, choices: list[Choice]) -> None:
         if not self.game:
             raise RuntimeError("QQ official game is not bound")
-        components = self._components(addressed_message(title, str(self.event.get_sender_id())))
+        components = [Comp.Plain(title + "\n"),
+                      Comp.At(qq=str(self.event.get_sender_id())),
+                      Comp.Plain(" 请在下方选择。")]
         rows = self._rows(self.game, choices)
         await self._send_markdown(components + rows)
 
-    async def image(self, data: bytes, *, target: str, caption: str = "游戏图片") -> None:
+    async def image(self, data: bytes) -> None:
         media = await self.event.upload_group_and_c2c_image(
             base64.b64encode(data).decode("ascii"),
             QQOfficialMessageEvent.IMAGE_FILE_TYPE,
@@ -160,17 +185,16 @@ class QQOfficialIO:
             group_openid=self.group_id,
             msg_type=7,
             media=media,
-            content=f'<qqbot-at-user id="{target}" /> {caption}',
+            content=None,
             msg_seq=random.randint(1, 10000),
             **self._reply_reference(),
         )
 
-    async def send_images(self, *data: bytes, target: str) -> None:
+    async def send_images(self, *data: bytes) -> None:
         errors: list[Exception] = []
-        for index, item in enumerate(data):
+        for item in data:
             try:
-                await self.image(item, target=target,
-                                 caption=("地图" if index == 0 else "玩家状态" if index == 1 else "游戏图片"))
+                await self.image(item)
             except Exception as exc:
                 errors.append(exc)
         if errors:
