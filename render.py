@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 from PIL import Image, ImageDraw, ImageFont
 
-from .board import BOARD, Tile, tile_label
+from .board import BOARD, BOARD_SIDE, Tile, tile_label
 
 if TYPE_CHECKING:
     from .engine import Game
@@ -25,13 +25,20 @@ COLORS = {
 }
 TOKENS = ["#dc463b", "#1879c7", "#268044", "#914ab5", "#ca7109", "#344c5b"]
 TILE_X0, TILE_Y0 = 90, 85
-TILE_STEP_X, TILE_STEP_Y = 180, 110
-TILE_WIDTH, TILE_HEIGHT = 176, 106
+TILE_GAP = 4
+TILE_WIDTH, TILE_HEIGHT = 220, 140
+CORNER_WIDTH, CORNER_HEIGHT = 350, 210
+RIGHT_CORNER_X = TILE_X0 + CORNER_WIDTH + (BOARD_SIDE - 1) * (TILE_WIDTH + TILE_GAP) + TILE_GAP
+BOTTOM_CORNER_Y = TILE_Y0 + CORNER_HEIGHT + (BOARD_SIDE - 1) * (TILE_HEIGHT + TILE_GAP) + TILE_GAP
+BOARD_IMAGE_SIZE = (
+    RIGHT_CORNER_X + CORNER_WIDTH + TILE_X0,
+    BOTTOM_CORNER_Y + CORNER_HEIGHT + TILE_Y0,
+)
 CENTER_RECT = (
-    TILE_X0 + TILE_WIDTH + 4,
-    TILE_Y0 + TILE_HEIGHT + 4,
-    TILE_X0 + 8 * TILE_STEP_X - 4,
-    TILE_Y0 + 8 * TILE_STEP_Y - 4,
+    TILE_X0 + CORNER_WIDTH + TILE_GAP,
+    TILE_Y0 + CORNER_HEIGHT + TILE_GAP,
+    RIGHT_CORNER_X - TILE_GAP,
+    BOTTOM_CORNER_Y - TILE_GAP,
 )
 TILE_FILLS = {
     "go": "#ffe09a", "chance": "#fff0b9", "community": "#d8edf6",
@@ -69,19 +76,26 @@ def _png(image: Image.Image) -> bytes:
 
 
 def _coords(index: int) -> tuple[int, int]:
-    if index <= 8:
-        return 8 - index, 8
-    if index <= 16:
-        return 0, 16 - index
-    if index <= 24:
-        return index - 16, 0
-    return 8, index - 24
+    if index <= BOARD_SIDE:
+        return BOARD_SIDE - index, BOARD_SIDE
+    if index <= BOARD_SIDE * 2:
+        return 0, BOARD_SIDE * 2 - index
+    if index <= BOARD_SIDE * 3:
+        return index - BOARD_SIDE * 2, 0
+    return BOARD_SIDE, index - BOARD_SIDE * 3
 
 
 def _tile_rect(index: int) -> tuple[int, int, int, int]:
     col, row = _coords(index)
-    return (TILE_X0 + col * TILE_STEP_X, TILE_Y0 + row * TILE_STEP_Y,
-            TILE_WIDTH, TILE_HEIGHT)
+    x = (TILE_X0 if col == 0 else RIGHT_CORNER_X if col == BOARD_SIDE else
+         TILE_X0 + CORNER_WIDTH + TILE_GAP + (col - 1) * (TILE_WIDTH + TILE_GAP))
+    y = (TILE_Y0 if row == 0 else BOTTOM_CORNER_Y if row == BOARD_SIDE else
+         TILE_Y0 + CORNER_HEIGHT + TILE_GAP + (row - 1) * (TILE_HEIGHT + TILE_GAP))
+    if col in {0, BOARD_SIDE} and row in {0, BOARD_SIDE}:
+        width, height = CORNER_WIDTH, CORNER_HEIGHT
+    else:
+        width, height = TILE_WIDTH, TILE_HEIGHT
+    return x, y, width, height
 
 
 def _tile_icon(tile: Tile) -> str | None:
@@ -146,9 +160,9 @@ def _player_arrows(draw: ImageDraw.ImageDraw, game: Game, tile: Tile,
     if not players:
         return
     col, row = _coords(tile.index)
-    side = "top" if row == 0 else "bottom" if row == 8 else "left" if col == 0 else "right"
+    side = "top" if row == 0 else "bottom" if row == BOARD_SIDE else "left" if col == 0 else "right"
     dense = len(players) > 4
-    spacing = 17 if dense else 25 if len(players) == 4 else 32
+    spacing = 12 if dense else 16 if len(players) == 4 else 24 if len(players) == 3 else 32
     center = (x + cell_w / 2 if side in {"top", "bottom"} else y + cell_h / 2)
     start = center - (len(players) - 1) * spacing / 2
     edge = y if side == "top" else y + cell_h if side == "bottom" else x if side == "left" else x + cell_w
@@ -231,11 +245,12 @@ def _asset_badges(draw: ImageDraw.ImageDraw, game: Game,
 
 
 def render_board(game: Game) -> bytes:
-    image = Image.new("RGBA", (1800, 1160), PAPER)
+    image = Image.new("RGBA", BOARD_IMAGE_SIZE, PAPER)
     draw = ImageDraw.Draw(image)
     player_colors = {player_id: TOKENS[i % len(TOKENS)] for i, player_id in enumerate(game.order)}
     player_numbers = {player_id: i + 1 for i, player_id in enumerate(game.order)}
-    draw.rounded_rectangle((64, 58, 1732, 1095), radius=16, fill="#d7e2e5")
+    draw.rounded_rectangle((64, 58, BOARD_IMAGE_SIZE[0] - 68, BOARD_IMAGE_SIZE[1] - 65),
+                           radius=16, fill="#d7e2e5")
     for tile in BOARD:
         x, y, tile_w, tile_h = _tile_rect(tile.index)
         deed = game.deeds.get(tile.index)
@@ -249,6 +264,10 @@ def render_board(game: Game) -> bytes:
         label = f"{tile.index:02d} {tile.name}"
         draw.text((x + 8, y + (21 if tile.kind == "street" else 9)), label, fill=INK,
                   font=_fit(draw, label, tile_w - (44 if present else 16), 19))
+        if tile.kind == "street":
+            details = f"基础租 ¥{tile.rent[0]} · 建 ¥{tile.house_cost}"
+            draw.text((x + 8, y + 57), details, fill=MUTED,
+                      font=_fit(draw, details, tile_w - (55 if present else 16), 15))
         icon_name = _tile_icon(tile)
         if icon_name and not present and not (tile.purchasable and deed and deed.owner):
             size = 40 if not tile.purchasable else 28
@@ -302,7 +321,12 @@ def render_board(game: Game) -> bytes:
         x, y, tile_w, tile_h = _tile_rect(tile.index)
         _player_arrows(draw, game, tile, x, y, tile_w, tile_h, player_numbers)
 
-    left, top, right, bottom = CENTER_RECT
+    inner_left, inner_top, inner_right, inner_bottom = CENTER_RECT
+    panel_width = 1300
+    panel_height = 265 + len(game.order) * 95
+    left = (inner_left + inner_right - panel_width) // 2
+    top = (inner_top + inner_bottom - panel_height) // 2
+    right, bottom = left + panel_width, top + panel_height
     draw.rounded_rectangle((left, top, right, bottom), radius=9, fill="white")
     draw.rounded_rectangle((left, top, right, top + 155), radius=9, fill=INK)
     draw.rectangle((left, top + 143, right, top + 155), fill=INK)
@@ -312,21 +336,25 @@ def render_board(game: Game) -> bytes:
               font=_font(25), fill="#e6f0f2")
     draw.text((left + 38, top + 170), "玩家资产", font=_font(25), fill=INK)
     draw.line((left + 38, top + 211, right - 38, top + 211), fill="#c2d1d6", width=2)
+    row_step = 95
     for n, player_id in enumerate(game.order):
         player = game.players[player_id]
-        y = top + 225 + n * 58
+        y = top + 225 + n * row_step
         if player_id == game.current_id and game.phase not in {"lobby", "finished"}:
-            draw.rounded_rectangle((left + 22, y - 5, right - 22, y + 51), radius=5, fill="#e4f3dd")
-        draw.ellipse((left + 38, y + 3, left + 71, y + 36), fill=player_colors[player_id])
-        draw.text((left + 49, y + 3), str(player_numbers[player_id]), font=_font(19), fill="white")
+            draw.rounded_rectangle((left + 22, y - 5, right - 22, y + row_step - 9),
+                                   radius=5, fill="#e4f3dd")
+        draw.ellipse((left + 38, y + 12, left + 80, y + 54), fill=player_colors[player_id])
+        draw.text((left + 59, y + 33), str(player_numbers[player_id]),
+                  font=_font(22), fill="white", anchor="mm")
         name = player.name[:12]
-        draw.text((left + 82, y), name, font=_fit(draw, name, 225, 23), fill=INK)
+        draw.text((left + 94, y + 9), name, font=_fit(draw, name, 280, 27), fill=INK)
         state = "已破产" if player.bankrupt else ("监狱" if player.jailed else f"{player.position:02d} {BOARD[player.position].name}")
-        draw.text((left + 82, y + 27), state, font=_fit(draw, state, 225, 18), fill=INK)
-        draw.text((right - 255, y), f"现金 ¥{player.cash}", font=_font(19), fill=INK)
-        draw.text((right - 255, y + 27), f"净资产 ¥{game.net_worth(player_id)}", font=_font(16), fill=MUTED)
+        draw.text((left + 94, y + 47), state, font=_fit(draw, state, 280, 20), fill=INK)
+        draw.text((right - 285, y + 9), f"现金 ¥{player.cash}", font=_font(22), fill=INK)
+        draw.text((right - 285, y + 44), f"净资产 ¥{game.net_worth(player_id)}", font=_font(18), fill=MUTED)
         if n < len(game.order) - 1:
-            draw.line((left + 82, y + 54, right - 38, y + 54), fill="#d3dee1", width=1)
+            draw.line((left + 94, y + row_step - 5, right - 38, y + row_step - 5),
+                      fill="#d3dee1", width=1)
     return _png(image)
 
 

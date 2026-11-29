@@ -11,7 +11,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from .board import BOARD, COLOR_NAMES, Tile, color_group, tile_label
+from .board import BOARD, COLOR_NAMES, JAIL_INDEX, RAIL_INDICES, Tile, color_group, tile_label
 from .errors import describe_error
 
 LOG = logging.getLogger(__name__)
@@ -727,7 +727,7 @@ class GameManager:
                 await self._next_turn(game)
                 return
         elif tile.kind == "goto_jail":
-            player.position = 8
+            player.position = JAIL_INDEX
             player.jailed = True
             player.jail_attempts = 0
             await self._say(game, player_message(player, " 前往监狱，下回合可交 ¥50 保释或掷出 6。"))
@@ -789,14 +789,14 @@ class GameManager:
             player.position = 0
             player.cash += 200
         elif action == "jail":
-            player.position = 8
+            player.position = JAIL_INDEX
             player.jailed = True
             player.jail_attempts = 0
             await self._next_turn(game)
             return True
         elif action == "rail":
             old = player.position
-            player.position = next((i for i in (5, 15, 23, 30) if i > old), 5)
+            player.position = next((i for i in RAIL_INDICES if i > old), RAIL_INDICES[0])
             if player.position < old:
                 player.cash += 200
             await self._say(game, player_message(player,
