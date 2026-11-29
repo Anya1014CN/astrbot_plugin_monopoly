@@ -27,18 +27,15 @@ TOKENS = ["#dc463b", "#1879c7", "#268044", "#914ab5", "#ca7109", "#344c5b"]
 TILE_X0, TILE_Y0 = 90, 85
 TILE_GAP = 4
 TILE_WIDTH, TILE_HEIGHT = 220, 140
-CORNER_WIDTH, CORNER_HEIGHT = 350, 210
-RIGHT_CORNER_X = TILE_X0 + CORNER_WIDTH + (BOARD_SIDE - 1) * (TILE_WIDTH + TILE_GAP) + TILE_GAP
-BOTTOM_CORNER_Y = TILE_Y0 + CORNER_HEIGHT + (BOARD_SIDE - 1) * (TILE_HEIGHT + TILE_GAP) + TILE_GAP
 BOARD_IMAGE_SIZE = (
-    RIGHT_CORNER_X + CORNER_WIDTH + TILE_X0,
-    BOTTOM_CORNER_Y + CORNER_HEIGHT + TILE_Y0,
+    2 * TILE_X0 + (BOARD_SIDE + 1) * TILE_WIDTH + BOARD_SIDE * TILE_GAP,
+    2 * TILE_Y0 + (BOARD_SIDE + 1) * TILE_HEIGHT + BOARD_SIDE * TILE_GAP,
 )
 CENTER_RECT = (
-    TILE_X0 + CORNER_WIDTH + TILE_GAP,
-    TILE_Y0 + CORNER_HEIGHT + TILE_GAP,
-    RIGHT_CORNER_X - TILE_GAP,
-    BOTTOM_CORNER_Y - TILE_GAP,
+    TILE_X0 + TILE_WIDTH + TILE_GAP,
+    TILE_Y0 + TILE_HEIGHT + TILE_GAP,
+    TILE_X0 + BOARD_SIDE * (TILE_WIDTH + TILE_GAP) - TILE_GAP,
+    TILE_Y0 + BOARD_SIDE * (TILE_HEIGHT + TILE_GAP) - TILE_GAP,
 )
 TILE_FILLS = {
     "go": "#ffe09a", "chance": "#fff0b9", "community": "#d8edf6",
@@ -87,15 +84,9 @@ def _coords(index: int) -> tuple[int, int]:
 
 def _tile_rect(index: int) -> tuple[int, int, int, int]:
     col, row = _coords(index)
-    x = (TILE_X0 if col == 0 else RIGHT_CORNER_X if col == BOARD_SIDE else
-         TILE_X0 + CORNER_WIDTH + TILE_GAP + (col - 1) * (TILE_WIDTH + TILE_GAP))
-    y = (TILE_Y0 if row == 0 else BOTTOM_CORNER_Y if row == BOARD_SIDE else
-         TILE_Y0 + CORNER_HEIGHT + TILE_GAP + (row - 1) * (TILE_HEIGHT + TILE_GAP))
-    if col in {0, BOARD_SIDE} and row in {0, BOARD_SIDE}:
-        width, height = CORNER_WIDTH, CORNER_HEIGHT
-    else:
-        width, height = TILE_WIDTH, TILE_HEIGHT
-    return x, y, width, height
+    return (TILE_X0 + col * (TILE_WIDTH + TILE_GAP),
+            TILE_Y0 + row * (TILE_HEIGHT + TILE_GAP),
+            TILE_WIDTH, TILE_HEIGHT)
 
 
 def _tile_icon(tile: Tile) -> str | None:
@@ -162,7 +153,7 @@ def _player_arrows(draw: ImageDraw.ImageDraw, game: Game, tile: Tile,
     col, row = _coords(tile.index)
     side = "top" if row == 0 else "bottom" if row == BOARD_SIDE else "left" if col == 0 else "right"
     dense = len(players) > 4
-    spacing = 12 if dense else 16 if len(players) == 4 else 24 if len(players) == 3 else 32
+    spacing = 22 if dense else 25 if len(players) == 4 else 32
     center = (x + cell_w / 2 if side in {"top", "bottom"} else y + cell_h / 2)
     start = center - (len(players) - 1) * spacing / 2
     edge = y if side == "top" else y + cell_h if side == "bottom" else x if side == "left" else x + cell_w
@@ -322,79 +313,58 @@ def render_board(game: Game) -> bytes:
         _player_arrows(draw, game, tile, x, y, tile_w, tile_h, player_numbers)
 
     inner_left, inner_top, inner_right, inner_bottom = CENTER_RECT
-    panel_width = 1300
-    panel_height = 265 + len(game.order) * 95
-    left = (inner_left + inner_right - panel_width) // 2
-    top = (inner_top + inner_bottom - panel_height) // 2
-    right, bottom = left + panel_width, top + panel_height
-    draw.rounded_rectangle((left, top, right, bottom), radius=9, fill="white")
-    draw.rounded_rectangle((left, top, right, top + 155), radius=9, fill=INK)
-    draw.rectangle((left, top + 143, right, top + 155), fill=INK)
-    draw.text((left + 36, top + 21), "大富翁", font=_font(53), fill="white")
-    _paste_icon(image, "dice", right - 113, top + 24, 64)
-    draw.text((left + 38, top + 102), f"第 {game.round_no or 0} 轮",
-              font=_font(25), fill="#e6f0f2")
-    draw.text((left + 38, top + 170), "玩家资产", font=_font(25), fill=INK)
-    draw.line((left + 38, top + 211, right - 38, top + 211), fill="#c2d1d6", width=2)
-    row_step = 95
-    for n, player_id in enumerate(game.order):
-        player = game.players[player_id]
-        y = top + 225 + n * row_step
-        if player_id == game.current_id and game.phase not in {"lobby", "finished"}:
-            draw.rounded_rectangle((left + 22, y - 5, right - 22, y + row_step - 9),
-                                   radius=5, fill="#e4f3dd")
-        draw.ellipse((left + 38, y + 12, left + 80, y + 54), fill=player_colors[player_id])
-        draw.text((left + 59, y + 33), str(player_numbers[player_id]),
-                  font=_font(22), fill="white", anchor="mm")
-        name = player.name[:12]
-        draw.text((left + 94, y + 9), name, font=_fit(draw, name, 280, 27), fill=INK)
-        state = "已破产" if player.bankrupt else ("监狱" if player.jailed else f"{player.position:02d} {BOARD[player.position].name}")
-        draw.text((left + 94, y + 47), state, font=_fit(draw, state, 280, 20), fill=INK)
-        draw.text((right - 285, y + 9), f"现金 ¥{player.cash}", font=_font(22), fill=INK)
-        draw.text((right - 285, y + 44), f"净资产 ¥{game.net_worth(player_id)}", font=_font(18), fill=MUTED)
-        if n < len(game.order) - 1:
-            draw.line((left + 94, y + row_step - 5, right - 38, y + row_step - 5),
-                      fill="#d3dee1", width=1)
-    return _png(image)
-
-
-def render_status(game: Game) -> bytes:
-    asset_top = 190
+    left, right = inner_left, inner_right
+    badge_x, badge_right = left + 405, right - 34
     probe = ImageDraw.Draw(Image.new("RGB", (1, 1)))
-    row_heights = [max(148, 37 + _asset_badges(probe, game, user_id, 374, 0, 1150,
-                                               paint=False) + 15) for user_id in game.order]
-    image = Image.new("RGBA", (1240, asset_top + sum(row_heights) + 52), PAPER)
-    draw = ImageDraw.Draw(image)
-    player_colors = {player_id: TOKENS[i % len(TOKENS)] for i, player_id in enumerate(game.order)}
-    player_numbers = {player_id: i + 1 for i, player_id in enumerate(game.order)}
+    row_heights = [max(136, 60 + _asset_badges(probe, game, user_id, badge_x, 0,
+                                                badge_right, paint=False))
+                   for user_id in game.order]
+    panel_height = 212 + sum(row_heights)
+    top = (inner_top + inner_bottom - panel_height) // 2
+    bottom = top + panel_height
+    draw.rounded_rectangle((left, top, right, bottom), radius=9, fill="white")
+    draw.rounded_rectangle((left, top, right, top + 126), radius=9, fill=INK)
+    draw.rectangle((left, top + 114, right, top + 126), fill=INK)
     phase, detail = _phase_status(game)
-    draw.rounded_rectangle((64, 32, 1176, 122), radius=8, fill=INK)
-    draw.text((86, 48), phase, font=_font(27), fill="#ffd34d")
-    draw.text((86, 86), detail, font=_fit(draw, detail, 1054, 19), fill="white")
-    draw.text((68, 146), "玩家地产与状态", font=_font(27), fill=INK)
-    draw.text((955, 154), "编号对应地图外圈标记", font=_font(16), fill=MUTED)
-    y = asset_top
+    draw.text((left + 36, top + 17), f"大富翁 · 第 {game.round_no or 0} 轮",
+              font=_font(43), fill="white")
+    _paste_icon(image, "dice", right - 112, top + 17, 64)
+    heading = f"{phase}｜{detail}"
+    draw.text((left + 38, top + 77), heading,
+              font=_fit(draw, heading, right - left - 180, 22), fill="#e6f0f2")
+    draw.text((left + 34, top + 141), "玩家位置 · 现金 · 总资产 · 地产明细",
+              font=_font(23), fill=INK)
+    draw.line((left + 34, top + 178, right - 34, top + 178), fill="#c2d1d6", width=2)
+
+    rows_top = top + 190
+    y = rows_top
     for n, user_id in enumerate(game.order):
         player = game.players[user_id]
         row_height = row_heights[n]
-        draw.rounded_rectangle((64, y, 1176, y + row_height - 8), radius=6,
-                               fill="#ffffff" if n % 2 == 0 else "#e8eff1")
-        draw.rectangle((64, y, 73, y + row_height - 8), fill=player_colors[user_id])
-        draw.ellipse((88, y + 20, 126, y + 58), fill=player_colors[user_id])
-        draw.text((107, y + 39), str(player_numbers[user_id]), font=_font(21),
-                  fill="white", anchor="mm")
-        draw.text((140, y + 18), player.name[:12], font=_fit(draw, player.name[:12], 205, 21), fill=INK)
+        current = user_id == game.current_id and game.phase not in {"lobby", "finished"}
+        fill = "#e4f3dd" if current else "#ffffff" if n % 2 == 0 else "#e8eff1"
+        draw.rounded_rectangle((left + 18, y, right - 18, y + row_height - 7),
+                               radius=5, fill=fill)
+        draw.rectangle((left + 18, y, left + 27, y + row_height - 7),
+                       fill=player_colors[user_id])
+        draw.ellipse((left + 43, y + 19, left + 87, y + 63), fill=player_colors[user_id])
+        draw.text((left + 65, y + 41), str(player_numbers[user_id]),
+                  font=_font(23), fill="white", anchor="mm")
+        name = player.name[:12]
+        draw.text((left + 104, y + 15), name, font=_fit(draw, name, 260, 24), fill=INK)
         status = ("已破产" if player.bankrupt else
-                  "对局结束" if game.phase == "finished" else
                   f"监狱中 {player.jail_attempts}/3" if player.jailed else
-                  "当前行动" if user_id == game.current_id and game.phase not in {"lobby", "finished"} else "等待中")
-        draw.text((90, y + 69), f"{status} · {player.position:02d} {BOARD[player.position].name}",
-                  font=_fit(draw, f"{status} · {player.position:02d} {BOARD[player.position].name}", 260, 17), fill=MUTED)
-        draw.text((90, y + 103), f"现金 ¥{player.cash}   净资产 ¥{game.net_worth(user_id)}",
-                  font=_fit(draw, f"现金 ¥{player.cash}   净资产 ¥{game.net_worth(user_id)}", 264, 17), fill=INK)
+                  "当前行动" if current else "等待中")
+        location = f"{status} · {player.position:02d} {BOARD[player.position].name}"
+        draw.text((left + 44, y + 70), location,
+                  font=_fit(draw, location, 340, 18), fill=MUTED)
+        wealth = f"现金 ¥{player.cash} · 总资产 ¥{game.net_worth(user_id)}"
+        draw.text((left + 44, y + 102), wealth,
+                  font=_fit(draw, wealth, 340, 18), fill=INK)
         owned_count = sum(deed.owner == user_id for deed in game.deeds.values())
-        draw.text((374, y + 10), f"地产 {owned_count} 处", font=_font(17), fill=MUTED)
-        _asset_badges(draw, game, user_id, 374, y + 37, 1150)
+        draw.text((badge_x, y + 13), f"地产 {owned_count} 处",
+                  font=_font(18), fill=MUTED)
+        _asset_badges(draw, game, user_id, badge_x, y + 43, badge_right)
         y += row_height
     return _png(image)
 

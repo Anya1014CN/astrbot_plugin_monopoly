@@ -45,7 +45,6 @@ def official_command_parts(event: Any) -> tuple[list[str], list[str]]:
 
 
 class QQOfficialIO:
-    separate_images = True
     combine_queued_messages = True
     interactive_buttons = True
 
@@ -213,23 +212,9 @@ class QQOfficialIO:
             **self._reply_reference(),
         )
 
-    async def send_images(self, *data: bytes) -> None:
-        errors: list[Exception] = []
-        for item in data:
-            try:
-                await self.image(item)
-            except Exception as exc:
-                errors.append(exc)
-        if errors:
-            raise errors[0]
-
     @staticmethod
     def render_board(game: Any) -> bytes:
         return render.render_board(game)
-
-    @staticmethod
-    def render_status(game: Any) -> bytes:
-        return render.render_status(game)
 
     @staticmethod
     def render_event(title: str, description: str) -> bytes:

@@ -20,10 +20,8 @@ LOG = logging.getLogger(__name__)
 class GameIO(Protocol):
     async def group(self, message: str | list[dict[str, Any]], *, menu: str | None = None) -> None: ...
     async def image(self, data: bytes) -> None: ...
-    async def send_images(self, *data: bytes) -> None: ...
     async def member_name(self, user_id: str) -> str: ...
     def render_board(self, game: "Game") -> bytes: ...
-    def render_status(self, game: "Game") -> bytes: ...
     def render_event(self, title: str, description: str) -> bytes: ...
 
 
@@ -265,20 +263,19 @@ class GameManager:
                 combined.extend(message)
         return combined
 
-    async def _publish_change(self, game: Game, needs_images: bool,
+    async def _publish_change(self, game: Game, needs_image: bool,
                               target: str | None = None) -> None:
         combined_sender = getattr(game.io, "send_state_update", None)
-        if needs_images and callable(combined_sender) and game.queued_messages is not None:
+        if needs_image and callable(combined_sender) and game.queued_messages is not None:
             try:
                 board = game.io.render_board(game)
-                status = game.io.render_status(game)
-                await combined_sender(board, status, self._combined_messages(game.queued_messages))
+                await combined_sender(board, self._combined_messages(game.queued_messages))
                 game.queued_messages = None
                 return
             except Exception:
                 LOG.exception("Combined state update failed; retrying separate messages")
-        if needs_images:
-            await self._state_images(game, target)
+        if needs_image:
+            await self._state_image(game, target)
         await self._flush_messages(game)
 
     async def take_send_failure(self, group_id: str) -> str | None:
@@ -322,31 +319,22 @@ class GameManager:
             LOG.exception("Monopoly image failed; text game continues")
             return False
 
-    async def _state_images(self, game: Game, target: str | None = None) -> bool:
+    async def _state_image(self, game: Game, target: str | None = None) -> bool:
         try:
             board = game.io.render_board(game)
-            status = game.io.render_status(game)
         except Exception as exc:
-            LOG.exception("Monopoly state rendering failed")
-            await self._say(game, f"地图或玩家状态图生成失败：{describe_error(exc)}",
+            LOG.exception("Monopoly board rendering failed")
+            await self._say(game, f"地图生成失败：{describe_error(exc)}",
                             target=target or game.current_id)
             return False
         try:
-            await game.io.send_images(board, status)
+            await game.io.image(board)
             return True
         except Exception as exc:
-            if getattr(game.io, "separate_images", False):
-                LOG.exception("Monopoly QQ official state image failed")
-                await self._say(game, f"地图或玩家状态图发送失败：{describe_error(exc)}",
-                                target=target or game.current_id)
-                return False
-            LOG.exception("Monopoly state images failed; retrying separately")
-            sent = await self._image(game, board)
-            sent = await self._image(game, status) and sent
-            if not sent:
-                await self._say(game, f"地图或玩家状态图发送失败：{describe_error(exc)}",
-                                target=target or game.current_id)
-            return sent
+            LOG.exception("Monopoly board image failed")
+            await self._say(game, f"地图发送失败：{describe_error(exc)}",
+                            target=target or game.current_id)
+            return False
 
     async def _event_image(self, game: Game, title: str, description: str) -> None:
         try:
@@ -489,7 +477,7 @@ class GameManager:
             if game.phase == "lobby":
                 await self._say(game, self._lobby_message(game, "昵称已更新。"), menu="lobby", target=user_id)
             else:
-                await self._state_images(game, user_id)
+                await self._state_image(game, user_id)
                 await self._say(game, player_message(player, f" 的显示名已改为「{name}」。"))
             return ""
 
@@ -581,7 +569,7 @@ class GameManager:
             game = self.games.get(group_id)
             if not game:
                 return "本群没有进行中的大富翁游戏。"
-            return "" if await self._state_images(game, requester_id) else "状态图片发送失败，请查看 /大富翁 状态。"
+            return "" if await self._state_image(game, requester_id) else "地图图片发送失败，请查看 /大富翁 状态。"
 
     async def _start(self, game: Game) -> None:
         combine = getattr(game.io, "combine_queued_messages", False)
@@ -912,7 +900,7 @@ class GameManager:
                 "进入经营阶段。请选择下方按钮管理地产、交易或结束回合。"), menu="manage")
             return
         await self._say(game, at_message(game.current_id,
-            "进入经营阶段。以下编号和金额只是例子，请按状态图选地：\n"
+            "进入经营阶段。以下编号和金额只是例子，请按地图选地：\n"
             "建房：/大富翁 建房 01（你须持有同色整组）\n"
             "卖房：/大富翁 卖房 01；抵押：/大富翁 抵押 01；赎回：/大富翁 赎回 01\n"
             "买别人的地：/大富翁 交易 @对方 买 01 100（对方须拥有 01 号地）\n"
@@ -1041,7 +1029,7 @@ class GameManager:
                 return f"地图上没有 {index:02d} 号地产，请查看 /大富翁 地图。"
             if deed.owner != owner:
                 holder = "你" if owner == user_id else "被 @ 的玩家"
-                return f"{index:02d} 号「{tile_label(BOARD[index])}」不属于{holder}，请先核对玩家状态图。"
+                return f"{index:02d} 号「{tile_label(BOARD[index])}」不属于{holder}，请先核对地图中央资产栏。"
             tile = BOARD[index]
             if deed.mortgaged or deed.buildings or (tile.kind == "street" and
                     any(game.deeds[i].buildings for i in color_group(tile.color))):
@@ -1188,7 +1176,7 @@ class GameManager:
     async def _finish(self, game: Game) -> None:
         game.phase = "finished"
         if game.queued_messages is None:
-            await self._state_images(game)
+            await self._state_image(game)
         ranking = sorted(game.active(), key=game.net_worth, reverse=True)
         top_score = game.net_worth(ranking[0])
         label = "并列获胜者" if sum(game.net_worth(p) == top_score for p in ranking) > 1 else "获胜者"

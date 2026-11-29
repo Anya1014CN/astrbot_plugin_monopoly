@@ -84,17 +84,12 @@ class OneBotIO:
             ))
 
     async def image(self, data: bytes) -> None:
-        await self.send_images(data)
+        await self.group([{"type": "image", "data": {
+            "file": "base64://" + base64.b64encode(data).decode("ascii")}}])
 
-    async def send_images(self, *data: bytes) -> None:
-        segments = [{"type": "image", "data": {"file": "base64://" + base64.b64encode(item).decode("ascii")}}
-                    for item in data]
-        await self.group(segments)
-
-    async def send_state_update(self, board: bytes, status: bytes,
+    async def send_state_update(self, board: bytes,
                                 message: list[dict[str, Any]]) -> None:
-        segments = [{"type": "image", "data": {"file": "base64://" + base64.b64encode(item).decode("ascii")}}
-                    for item in (board, status)]
+        segments = [{"type": "image", "data": {"file": "base64://" + base64.b64encode(board).decode("ascii")}}]
         segments.extend(message)
         await self.group(segments)
 
@@ -115,10 +110,6 @@ class OneBotIO:
     @staticmethod
     def render_board(game: Any) -> bytes:
         return render.render_board(game)
-
-    @staticmethod
-    def render_status(game: Any) -> bytes:
-        return render.render_status(game)
 
     @staticmethod
     def render_event(title: str, description: str) -> bytes:

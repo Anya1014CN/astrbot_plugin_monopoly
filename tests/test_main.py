@@ -570,7 +570,7 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                 for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):
                     sys.modules.pop(name, None)
 
-    async def test_qq_official_buy_button_and_two_image_messages(self):
+    async def test_qq_official_buy_button_and_one_map_image(self):
         with patch.dict(sys.modules, _astrbot_stubs()):
             for name in ("astrbot_plugin_monopoly.main", "astrbot_plugin_monopoly.qqofficial"):
                 sys.modules.pop(name, None)
@@ -587,15 +587,14 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                                                        "values": iter((3,))})()
                 await plugin.manager._phase_timer(game, "roll", game.phase_token, 0)
                 self.assertEqual(game.phase, "buy")
-                self.assertEqual(len(context.sent), 5)
+                self.assertEqual(len(context.sent), 4)
                 image_messages = [chain for _, chain in context.sent
                                   if any(hasattr(component, "data") and isinstance(component.data, bytes)
                                          for component in chain.chain)]
-                self.assertEqual(len(image_messages), 2)
+                self.assertEqual(len(image_messages), 1)
                 self.assertEqual(len(image_messages[0].chain), 1)
-                self.assertEqual(len(image_messages[1].chain), 1)
                 image_payloads = [payload for payload in context.payloads if payload["msg_type"] == 7]
-                self.assertEqual(len(image_payloads), 2)
+                self.assertEqual(len(image_payloads), 1)
                 self.assertTrue(all("markdown" not in payload for payload in image_payloads))
                 self.assertTrue(all("media" in payload for payload in image_payloads))
                 self.assertTrue(all(payload["content"] is None for payload in image_payloads))
@@ -609,7 +608,7 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(game.deeds[3].owner, game.current_id)
                 button_images = [payload for payload in context.payloads
                                  if payload["msg_type"] == 7 and "event_id" in payload]
-                self.assertEqual(len(button_images), 2)
+                self.assertEqual(len(button_images), 1)
                 self.assertTrue(all(payload["content"] is None for payload in button_images))
             finally:
                 await plugin.terminate()
@@ -642,9 +641,9 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                 plugin.manager.rng = type("Dice", (), {"randint": lambda self, a, b: next(self.values),
                                                        "values": iter((3,))})()
                 await plugin.manager._phase_timer(game, "roll", game.phase_token, 0)
-                self.assertEqual(calls, 2)
+                self.assertEqual(calls, 1)
                 self.assertEqual(game.phase, "buy")
-                self.assertEqual(len([payload for payload in context.payloads if payload["msg_type"] == 7]), 1)
+                self.assertEqual(len([payload for payload in context.payloads if payload["msg_type"] == 7]), 0)
                 last = context.sent[-1][1].chain
                 self.assertTrue(any(button.label == "购买地产"
                                     for row in last if hasattr(row, "buttons") for button in row.buttons))

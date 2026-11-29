@@ -1,7 +1,7 @@
 name: astrbot_plugin_monopoly
 display_name: 群聊大富翁
 author: Anya
-version: 0.6.0
+version: 0.6.1
 desc: 适配 OneBot v11 与 QQ 官方机器人按钮的群聊大富翁游戏
 support_platforms:
   - aiocqhttp
