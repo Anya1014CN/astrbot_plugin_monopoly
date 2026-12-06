@@ -97,8 +97,7 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         await self.click("取消房间")
         data = next(b.action.data for b in self.buttons() if b.label == "确认取消")
         await self.command("/大富翁 开始")
-        result = (await self.click_data(data))[0]
-        self.assertIn("游戏已经开始", result)
+        self.assertEqual(await self.click_data(data), [])
         self.assertIn("group-openid", self.plugin.manager.games)
         self.assertNotEqual(self.plugin.manager.games["group-openid"].phase, "lobby")
 
@@ -145,6 +144,27 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.plugin.manager._cancel(old.phase_task)
         self.plugin.manager._cancel(old.idle_task)
 
+    async def test_old_command_cannot_act_on_replacement_with_same_phase_token(self):
+        await self.command("/大富翁 创建")
+        await self.command("/大富翁 加入", "open-2")
+        await self.command("/大富翁 开始")
+        old = self.plugin.manager.games["group-openid"]
+        user = old.current_id
+        replacement = Game(old.group_id, old.io, old.settings, old.players.copy(), old.order.copy())
+        replacement.phase = "manage"
+        replacement.phase_token = old.phase_token
+        data = {"g": old.group_id, "n": old.game_id, "t": old.phase_token,
+                "op": "command", "cmd": "结束回合"}
+        async with self.plugin.manager.lock:
+            task = asyncio.create_task(self.click_data(data, user))
+            await asyncio.sleep(0)
+            self.plugin.manager.games[old.group_id] = replacement
+        self.assertEqual(await task, [])
+        self.assertEqual(replacement.phase, "manage")
+        self.assertEqual(replacement.phase_token, old.phase_token)
+        self.plugin.manager._cancel(old.phase_task)
+        self.plugin.manager._cancel(old.idle_task)
+
     async def test_natural_finish_does_not_attach_controls_to_result(self):
         await self.command("/大富翁 创建")
         await self.command("/大富翁 加入", "open-2")
@@ -161,10 +181,8 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def test_cancel_room_keeps_end_permission_and_rejects_old_game_end_control(self):
         self.plugin.config["end_whitelist"] = ["open-1"]
         await self.command("/大富翁 创建")
-        result = (await self.click("取消房间", "open-2"))[0]
-        self.assertIn("没有取消房间的权限", result)
+        self.assertEqual(await self.click("取消房间", "open-2"), [])
         game = self.plugin.manager.games["group-openid"]
         legacy = {"g": game.group_id, "n": game.game_id, "op": "confirm_end"}
-        result = (await self.click_data(legacy))[0]
-        self.assertIn("游戏尚未开始", result)
+        self.assertEqual(await self.click_data(legacy), [])
         self.assertIs(self.plugin.manager.games[game.group_id], game)

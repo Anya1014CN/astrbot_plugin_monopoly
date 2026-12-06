@@ -42,6 +42,66 @@ class ProgressionTests(unittest.IsolatedAsyncioTestCase):
     def words(self):
         return str(self.io.messages)
 
+    async def test_expired_private_trade_cannot_rescue_debt(self):
+        game = self.game
+        self.io.private_actions = True
+        deliveries = []
+
+        async def private_message(*args):
+            deliveries.append(args)
+
+        self.io.private_message = private_message
+        game.players["a"].cash = 0
+        game.deeds[1].owner = "a"
+        await self.manager._charge(game, "a", 100)
+        args = ["卖", "1", "150"]
+        await asyncio.gather(*(self.manager.action("g", "a", "交易", args, "b", private=True)
+                               for _ in range(2)))
+        self.assertEqual(len(deliveries), 1)
+        code, = game.private_trades
+        self.now = game.debt.deadline
+        reply = await self.manager.action("g", "b", "接受", [code], private=True)
+        self.assertIn("欠款自救时间已到", reply)
+        self.assertTrue(game.players["a"].bankrupt)
+        self.assertEqual(game.players["b"].cash, 1500)
+
+    async def test_qq_unaffordable_rent_is_owed_to_landlord(self):
+        game = self.game
+        self.io.private_actions = True
+        game.players["a"].position = 3
+        game.players["a"].cash = 0
+        game.deeds[3].owner = "b"
+        await self.manager._land(game, 3)
+        self.assertEqual(game.phase, "debt")
+        self.assertEqual(game.debt.creditor_id, "b")
+        self.assertEqual(game.debt.amount, 4)
+        game.players["a"].cash = 4
+        await self.manager.action("g", "a", "偿还", [])
+        self.assertEqual(game.players["b"].cash, 1504)
+        self.assertEqual(game.phase, "manage_prompt")
+
+    async def test_purchase_button_expires_while_timer_is_waiting(self):
+        game = self.game
+        game.players["a"].position = 1
+        await self.manager._land(game, 2)
+        self.now = game.phase_deadline
+        result = await self.manager.action("g", "a", "购买", [], expected_phase=game.phase_token)
+        self.assertEqual(result, "")
+        self.assertIsNone(game.deeds[1].owner)
+        self.assertEqual(game.players["a"].cash, 1500)
+        await self.manager._on_timeout(game)
+        self.assertEqual(game.phase, "auction")
+
+    async def test_no_survivors_after_final_creditors_bankruptcy(self):
+        game = self.game
+        self.io.private_actions = True
+        for player in game.players.values():
+            player.bankrupt = True
+        game.bank_auctions.append(1)
+        await self.manager._next_turn(game)
+        self.assertNotIn("g", self.manager.games)
+        self.assertIn("所有玩家均已破产", self.words())
+
     async def test_fast_management_prompt_and_timeout(self):
         await self.manager._offer_management(self.game)
         self.assertEqual(self.game.phase, "manage_prompt")

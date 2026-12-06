@@ -93,7 +93,7 @@ class MonopolyPlugin(star.Star):
             "更多交易写法：/大富翁 帮助 交易。完成后 /大富翁 结束回合。\n"
             "普通落地后可 /大富翁 经营，未操作会按提示自动结束回合。\n"
             "欠款有固定自救时限，可卖房、抵押、交易；/大富翁 清算 可提前清算。\n"
-            "监狱中可在自动掷骰前 /大富翁 保释 或 /大富翁 出狱卡。查询：/大富翁 状态、/大富翁 地图。"
+            "监狱中可在自动掷骰前 /大富翁 保释 或 /大富翁 出狱卡。查询：/大富翁 状态、/大富翁 地图、/大富翁 银行。"
             "结束本局：/大富翁 结束。\n"
             "昵称未显示时，发送 /大富翁 昵称 你的名字。"
         )
@@ -189,6 +189,8 @@ class MonopolyPlugin(star.Star):
             return await self.manager.start(group_id, user_id)
         if command == "状态":
             return await self.manager.status(group_id, user_id)
+        if command == "银行":
+            return await self.manager.bank_status(group_id)
         if command == "地图":
             return await self.manager.map(group_id, user_id)
         if command == "昵称":
@@ -197,7 +199,7 @@ class MonopolyPlugin(star.Star):
             if not self._authorized(event, "end"):
                 return "你没有结束或重置游戏的权限。"
             return await self.manager.end(group_id, user_id)
-        actions = {"掷骰", "收租", "下位掷骰", "保释", "购买", "放弃", "出价", "弃拍", "经营", "建房", "卖房",
+        actions = {"掷骰", "保释", "购买", "放弃", "出价", "弃拍", "经营", "建房", "卖房",
                    "报价", "出狱卡", "偿还", "清算",
                    "抵押", "赎回", "交易", "接受", "拒绝", "结束回合"}
         if command not in actions:
@@ -231,7 +233,7 @@ class MonopolyPlugin(star.Star):
         if command == "菜单操作":
             entry = self.private_choices.get(args[0]) if len(args) == 1 else None
             if not entry or entry[0] <= self.manager.clock() or entry[1:3] != (game.game_id, member):
-                return "按钮已过期，请重新打开私聊菜单。"
+                return ""
             if entry[3]["op"] == "command":
                 del self.private_choices[args[0]]
             return await self._send_private_choices(game, member, entry[3])
@@ -347,12 +349,10 @@ class MonopolyPlugin(star.Star):
         event.stop_event()
         try:
             self._bind_official_event(event)
-            result = await self._dispatch_button(event, interaction.data)
+            await self._dispatch_button(event, interaction.data)
             failure = (await self.manager.take_send_failure(str(event.get_group_id()))
                        if event.get_group_id() else None)
-            if failure:
-                notice = f"群消息发送失败：{failure}。本群对局仍保留。"
-                result = f"{result}\n{notice}" if result else notice
+            result = f"群消息发送失败：{failure}。本群对局仍保留。" if failure else ""
         except Exception as exc:
             LOG.exception("Monopoly button failed")
             result = f"按钮操作失败：{describe_error(exc)}。对局状态已保留。"
@@ -372,7 +372,7 @@ class MonopolyPlugin(star.Star):
             return "这枚按钮来自其他群。"
         game = self.manager.games.get(group_id)
         operation = data.get("op")
-        if operation == "query":
+        if operation == "query" and game and data.get("n") == game.game_id:
             if data.get("cmd") == "地图":
                 return await self.manager.map(group_id, user_id)
             if data.get("cmd") == "状态":
@@ -423,9 +423,9 @@ class MonopolyPlugin(star.Star):
         if operation == "join":
             return "请点击最新报名消息中的「加入游戏」按钮。"
         if operation == "leave":
-            return await self.manager.leave(group_id, user_id)
+            return await self.manager.leave(group_id, user_id, expected_game=game.game_id)
         if operation == "start":
-            return await self.manager.start(group_id, user_id)
+            return await self.manager.start(group_id, user_id, expected_game=game.game_id)
         if operation == "command":
             command = data.get("cmd")
             args = data.get("args", [])
@@ -435,7 +435,7 @@ class MonopolyPlugin(star.Star):
             if target is not None and not isinstance(target, str):
                 return "按钮内容无效，请使用最新消息中的按钮。"
             return await self.manager.action(group_id, user_id, command, args, target,
-                                             expected_phase=data["t"])
+                                             expected_phase=data["t"], expected_game=game.game_id)
         if operation == "trade_input":
             return "请在私聊中发起交易。"
         if operation == "nav":
@@ -444,7 +444,8 @@ class MonopolyPlugin(star.Star):
             async with self.manager.lock:
                 if self.manager.games.get(group_id) is not game or game.phase not in {"manage", "debt"}:
                     return "经营阶段已经结束，请使用最新消息中的按钮。"
-                if data.get("t") != game.phase_token:
+                if (data.get("t") != game.phase_token or self.manager.clock() >= game.phase_deadline or
+                        (game.debt is not None and self.manager.clock() >= game.debt.deadline)):
                     return "按钮已过期，请使用最新消息中的按钮。"
                 if user_id != game.current_id or game.players[user_id].bankrupt:
                     return "只有当前玩家可以选择经营操作。"

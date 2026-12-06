@@ -249,7 +249,7 @@ class QQOfficialIO:
         if game.debt is not None:
             remaining = max(1.0, game.debt.deadline - time.monotonic())
             return min(float(game.settings.choice_seconds), remaining) if game.phase == "trade" else remaining
-        if game.phase in {"manage_prompt", "rent"}:
+        if game.phase == "manage_prompt":
             return float(game.settings.quick_manage_seconds)
         return float(game.settings.choice_seconds)
 

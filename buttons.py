@@ -52,9 +52,6 @@ def menu_choices(game: Game, menu: str) -> list[Choice]:
         ]
     if menu == "auction":
         return [_command("弃拍", "弃拍")]
-    if menu == "rent":
-        return [_command("收租", "收租", style="success"),
-                _command("掷骰", "下位掷骰", style="primary")]
     if menu == "inherit":
         return [_command("立即赎回", "继承赎回", style="success"),
                 _command("先付利息", "继承付息")]

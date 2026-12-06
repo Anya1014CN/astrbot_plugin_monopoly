@@ -16,10 +16,10 @@ from .errors import describe_error
 from .events import CARDS
 
 LOG = logging.getLogger(__name__)
-RUNNING_PHASES = frozenset({"roll", "rent", "inherit", "buy", "auction", "manage_prompt", "manage", "trade", "debt"})
+RUNNING_PHASES = frozenset({"roll", "inherit", "buy", "auction", "manage_prompt", "manage", "trade", "debt"})
 PHASE_NAMES = {"lobby": "报名", "roll": "等待掷骰", "buy": "等待购地", "auction": "竞拍",
                "manage_prompt": "选择经营", "manage": "经营", "trade": "交易确认",
-               "debt": "欠款自救", "rent": "等待收租", "inherit": "抵押地产继承", "finished": "已结束"}
+               "debt": "欠款自救", "inherit": "抵押地产继承", "finished": "已结束"}
 
 
 class GameIO(Protocol):
@@ -164,7 +164,6 @@ class Game:
     turn_index: int = 0
     doubles: int = 0
     extra_roll: bool = False
-    pending_rent: tuple[str, int, str] | None = None
     private_trades: dict[str, tuple[Trade, float]] = field(default_factory=dict)
     inherited_mortgages: list[int] = field(default_factory=list)
     bankruptcy_turn: int | None = None
@@ -188,6 +187,7 @@ class Game:
     send_failed: str | None = None
     queued_messages: list[tuple[str | list[dict[str, Any]], str | None]] | None = None
     phase_token: int = 0
+    phase_deadline: float = math.inf
     phase_task: asyncio.Task[None] | None = None
     idle_task: asyncio.Task[None] | None = None
 
@@ -421,6 +421,7 @@ class GameManager:
             remaining = max(0, game.debt.deadline - self.clock())
             seconds = remaining if phase == "debt" else min(seconds, remaining)
         game.phase = phase
+        game.phase_deadline = self.clock() + seconds
         game.phase_token += 1
         game.trade_drafts.clear()
         token = game.phase_token
@@ -476,8 +477,6 @@ class GameManager:
                 await self._settle_debt(game, liquidate=True)
         elif game.phase == "inherit":
             await self._resolve_inheritance(game, False)
-        elif game.phase == "rent":
-            await self._skip_rent(game)
         elif game.phase == "roll":
             await self._roll(game)
         elif game.phase == "buy":
@@ -491,11 +490,7 @@ class GameManager:
             if trade:
                 await self._say(game, player_message(game.players[trade.to_id], " 交易等待超时，提案已取消。"))
             await self._manage(game)
-        elif game.phase == "manage":
-            await self._say(game, at_message(game.current_id, "管理操作等待超时，自动结束本回合。"))
-            await self._next_turn(game)
-        elif game.phase == "manage_prompt":
-            await self._say(game, at_message(game.current_id, "经营选择超时，自动结束本回合。"))
+        elif game.phase in {"manage", "manage_prompt"}:
             await self._next_turn(game)
 
     async def create(self, group_id: str, user_id: str, io: GameIO, settings: Settings,
@@ -567,14 +562,20 @@ class GameManager:
             self._touch(game)
             if game.phase == "lobby":
                 await self._say(game, self._lobby_message(game, "昵称已更新。"), menu="lobby", target=user_id)
+            elif getattr(game.io, "combine_state_markdown", False):
+                game.queued_messages = []
+                await self._say(game, player_message(player, f" 的显示名已改为「{name}」。"))
+                await self._publish_change(game, True, user_id)
             else:
                 await self._state_image(game, user_id)
                 await self._say(game, player_message(player, f" 的显示名已改为「{name}」。"))
             return ""
 
-    async def leave(self, group_id: str, user_id: str) -> str:
+    async def leave(self, group_id: str, user_id: str, *, expected_game: str | None = None) -> str:
         async with self.lock:
             game = self.games.get(group_id)
+            if expected_game is not None and (game is None or game.game_id != expected_game):
+                return "这枚按钮属于已结束的对局。"
             if not game or game.phase != "lobby":
                 return "只有报名阶段可以退出。"
             if user_id not in game.players:
@@ -592,9 +593,11 @@ class GameManager:
                             self._lobby_message(game, "当前报名。"), menu="lobby", target=user_id)
             return ""
 
-    async def start(self, group_id: str, user_id: str) -> str:
+    async def start(self, group_id: str, user_id: str, *, expected_game: str | None = None) -> str:
         async with self.lock:
             game = self.games.get(group_id)
+            if expected_game is not None and (game is None or game.game_id != expected_game):
+                return "这枚按钮属于已结束的对局。"
             if not game:
                 return "本群没有等待开局的大富翁房间，请先发送 /大富翁 创建。"
             if game.phase != "lobby":
@@ -662,6 +665,21 @@ class GameManager:
             return (f"第 {game.round_no} 轮，阶段：{game.phase}；"
                     f"当前：{game.players[game.current_id].name}。")
 
+    async def bank_status(self, group_id: str) -> str:
+        async with self.lock:
+            game = self.games.get(group_id)
+            if game is None or game.phase == "lobby":
+                return "开局后可查询本局银行。"
+            houses, hotels = building_stock(game)
+            unowned = sum(deed.owner is None for deed in game.deeds.values())
+            status = [f"银行库存\n未售地产 {unowned} 块 · 房屋 {houses}/32 栋 · 酒店 {hotels}/12 座"]
+            if game.phase == "auction" and game.pending_tile is not None:
+                status.append(f"正在拍卖 {tile_label(BOARD[game.pending_tile])}。")
+            if game.bank_auctions:
+                status.append(f"另有 {len(game.bank_auctions)} 块收回地产等待拍卖。")
+            status.append("机器人负责售地、竞拍、发薪、收税、抵押赎回和破产清算。")
+            return "\n".join(status)
+
     async def map(self, group_id: str, requester_id: str | None = None) -> str:
         async with self.lock:
             game = self.games.get(group_id)
@@ -712,12 +730,18 @@ class GameManager:
                 return "这条操作属于已结束的对局。"
             if expected_phase is not None and game.phase_token != expected_phase:
                 return "游戏已经进入下一阶段，请使用最新消息中的按钮。"
+            if expected_phase is not None and self.clock() >= game.phase_deadline:
+                return ""
             if game.phase == "lobby":
                 return (f"本群仍在报名（{len(game.players)}/{game.settings.player_count}），"
                         "满员后自动开局；至少 2 人时房主可发送 /大富翁 开始，届时再掷骰。")
             before = self._material_state(game)
             game.queued_messages = []
             try:
+                if game.debt is not None and self.clock() >= game.debt.deadline:
+                    if expected_phase is None:
+                        await self._on_timeout(game)
+                    return "欠款自救时间已到，请使用最新消息中的按钮。"
                 if getattr(game.io, "private_actions", False):
                     if private:
                         return await self._private_action(game, user_id, command, args, target)
@@ -764,6 +788,8 @@ class GameManager:
             problem = self._private_trade_error(game, trade)
             if problem:
                 return problem
+            if any(pending == trade for pending, _ in game.private_trades.values()):
+                return "同一笔交易已经发送，正在等待对方确认。"
             code = secrets.token_hex(4)
             description = self._private_trade_description(game, trade)
             try:
@@ -774,7 +800,7 @@ class GameManager:
             except Exception as exc:
                 return (f"无法私聊通知对方。{describe_error(exc)}\n"
                         "请让对方在单聊发送 /大富翁，然后重新发送原交易报价。")
-            game.private_trades[code] = trade, now + game.settings.choice_seconds
+            game.private_trades[code] = trade, self.clock() + game.settings.choice_seconds
             return f"已私信发送提案，{game.settings.choice_seconds} 秒内可确认。"
         if command not in {"接受", "拒绝"} or len(args) != 1:
             return "请发送 /大富翁 建房 编号、交易 玩家编号 条款，或接受／拒绝 提案编号。"
@@ -839,32 +865,12 @@ class GameManager:
 
     async def _action_locked(self, game: Game, user_id: str, command: str,
                              args: list[str], target: str | None) -> str:
-        if game.debt is not None and self.clock() >= game.debt.deadline:
-            await self._on_timeout(game)
-            return "欠款自救时间已到，请使用最新消息中的按钮。"
         if user_id not in game.players or game.players[user_id].bankrupt:
             return "你不是本局仍在场的玩家。"
         if command in {"继承赎回", "继承付息"}:
             if game.phase != "inherit" or user_id != game.current_id:
                 return "当前没有你的待结算抵押地产。"
             return await self._resolve_inheritance(game, command == "继承赎回")
-        if command in {"收租", "下位掷骰"}:
-            if game.phase != "rent" or not game.pending_rent:
-                return "本次收租窗口已结束。"
-            owner, rent, roller = game.pending_rent
-            if command == "下位掷骰":
-                if user_id != roller:
-                    return "只有下一位掷骰者可以点击。"
-                await self._skip_rent(game, immediate=True)
-            else:
-                if user_id != owner:
-                    return "只有地主可以收租。"
-                game.pending_rent = None
-                self._touch(game)
-                await self._say(game, player_message(game.players[owner], f" 要求收取租金 ¥{rent}。"))
-                if await self._charge(game, game.current_id, rent, owner, resume=("next", 0)):
-                    await self._next_turn(game)
-            return ""
         if command == "出价":
             return await self._bid(game, user_id, args)
         if command == "弃拍":
@@ -996,12 +1002,13 @@ class GameManager:
         player = game.players[game.current_id]
         old = player.position
         player.position = (old + total) % len(BOARD)
-        if old + total >= len(BOARD):
+        crossed_go = old + total >= len(BOARD)
+        if crossed_go:
             player.cash += 200
-            await self._say(game, player_message(player, " 经过起点，领取薪水 ¥200。"))
         tile = BOARD[player.position]
         await self._say(game, player_message(player,
-            f" 掷出 {total}，来到 {player.position} 号「{tile_label(tile)}」。"))
+            f" 来到 {player.position:02d} 号「{tile_label(tile)}」。"
+            + (" 领取起点薪水 ¥200。" if crossed_go else "")))
         await self._land(game, total)
 
     async def _land(self, game: Game, dice_total: int, depth: int = 0, special_rent: str = "") -> None:
@@ -1024,21 +1031,12 @@ class GameManager:
                 elif special_rent == "utility":
                     rent = 10 * (self.rng.randint(1, 6) + self.rng.randint(1, 6))
                 owner = game.players[deed.owner]
-                if getattr(game.io, "private_actions", False):
-                    roller = player.user_id if game.extra_roll else next(
-                        uid for uid in game.order[game.turn_index + 1:] + game.order[:game.turn_index]
-                        if not game.players[uid].bankrupt)
-                    game.pending_rent = (owner.user_id, rent, roller)
-                    self._phase(game, "rent", game.settings.quick_manage_seconds)
-                    await self._say(game, player_message(owner, f" 可收取租金 ¥{rent}。\n",
-                        game.players[roller], " 可以掷骰。掷骰或超时后，本次租金作废。"), menu="rent")
+                if not await self._charge(game, player.user_id, rent, owner.user_id):
+                    await self._say(game, player_message(player,
+                        f" 欠 ", owner, f" 租金 ¥{rent}。"))
                     return
                 await self._say(game, player_message(player,
-                    f" 来到「{tile_label(tile)}」，需向 ", owner, f" 支付租金 ¥{rent}。"))
-                if not await self._charge(game, player.user_id, rent, deed.owner):
-                    if game.debt is None:
-                        await self._next_turn(game)
-                    return
+                    f" 向 ", owner, f" 支付租金 ¥{rent}。"))
         elif tile.kind == "tax":
             await self._say(game, player_message(player, f" 支付{tile.name} ¥{tile.tax}。"))
             if not await self._charge(game, player.user_id, tile.tax):
@@ -1091,7 +1089,8 @@ class GameManager:
             discard.append(index)
         await self._say(game, player_message(game.players[game.current_id],
             f" 抽到{kind == 'chance' and '机会' or '社区宝箱'}：{title}。{detail}"))
-        await self._event_image(game, title, detail)
+        if not getattr(game.io, "combine_state_markdown", False):
+            await self._event_image(game, title, detail)
         player = game.players[game.current_id]
         if action == "cash":
             if value >= 0:
@@ -1156,16 +1155,6 @@ class GameManager:
             for recipient in recipients:
                 game.players[recipient].cash += value
         return False
-
-    async def _skip_rent(self, game: Game, *, immediate: bool = False) -> None:
-        game.pending_rent = None
-        await self._next_turn(game, prompt=not immediate)
-        if immediate and game.phase == "rent":
-            # The next player may need the normal pre-roll bail window.
-            if game.players[game.current_id].jailed:
-                await self._prompt_roll(game)
-            else:
-                await self._roll(game)
 
     def _rent(self, game: Game, tile: Tile, dice_total: int) -> int:
         deed = game.deeds[tile.index]
@@ -1625,8 +1614,6 @@ class GameManager:
             await self._move(game, debt.resume[1])
         elif debt.resume[0] == "inherit":
             await self._continue_inheritance(game)
-        elif debt.resume[0] == "next":
-            await self._next_turn(game)
         else:
             if debt.resume[0] == "pay_each":
                 for recipient in game.active():
@@ -1733,15 +1720,14 @@ class GameManager:
             game.turn_index, game.bankruptcy_turn = game.bankruptcy_turn, None
         await self._next_turn(game, announce=False)
 
-    async def _next_turn(self, game: Game, *, announce: bool = True, prompt: bool = True) -> None:
+    async def _next_turn(self, game: Game, *, announce: bool = True) -> None:
         if self.games.get(game.group_id) is not game or game.debt is not None:
             return
         player = game.players[game.current_id]
         if game.extra_roll and not player.bankrupt and not player.jailed:
             game.extra_roll = False
             await self._say(game, player_message(player, " 本次掷出同点，将自动再掷一次。"))
-            if prompt:
-                await self._prompt_roll(game)
+            await self._prompt_roll(game)
             return
         game.extra_roll = False
         game.doubles = 0
@@ -1752,8 +1738,9 @@ class GameManager:
         if announce:
             await self._say(game, player_message(player,
                 f" 本回合结束，现金 ¥{player.cash}，净资产 ¥{game.net_worth(player.user_id)}。"))
-        if len(game.active()) <= 1 and (not game.bank_auctions or
-                                       not getattr(game.io, "private_actions", False)):
+        active = game.active()
+        if not active or (len(active) == 1 and (not game.bank_auctions or
+                                               not getattr(game.io, "private_actions", False))):
             await self._finish(game)
             return
         if game.bank_auctions:
@@ -1771,8 +1758,7 @@ class GameManager:
                     return
             if not game.players[game.order[index]].bankrupt:
                 game.turn_index = index
-                if prompt:
-                    await self._prompt_roll(game)
+                await self._prompt_roll(game)
                 return
 
     async def _round_end(self, game: Game) -> None:
@@ -1788,6 +1774,10 @@ class GameManager:
         if game.queued_messages is None:
             await self._state_image(game)
         ranking = sorted(game.active(), key=game.net_worth, reverse=True)
+        if not ranking:
+            self._close(game)
+            await self._say(game, "大富翁结束，所有玩家均已破产。")
+            return
         top_score = game.net_worth(ranking[0])
         label = "并列获胜者" if sum(game.net_worth(p) == top_score for p in ranking) > 1 else "获胜者"
         parts: list[str | Player] = [f"大富翁结束！{label}："]
