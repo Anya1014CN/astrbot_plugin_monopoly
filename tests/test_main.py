@@ -690,7 +690,7 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len([payload for payload in context.payloads if payload["msg_type"] == 7]), 0)
                 last = context.sent[-1][1].chain
                 self.assertEqual({button.label for row in last if hasattr(row, "buttons") for button in row.buttons},
-                                 {"状态", "地图", "结束游戏"})
+                                 {"状态", "地图", "结束游戏", "银行"})
                 self.assertTrue(any("image upload failed" in getattr(component, "text", "")
                                     for component in last))
                 self.assertEqual(last[0].qq, game.current_id)
@@ -731,7 +731,7 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("transfer rejected", notice)
                 self.assertIn("qqbot-at-user", notice)
                 self.assertEqual({b["label"] for row in context.payloads[-1]["keyboard"]["content"]["rows"]
-                                  for b in row["buttons"]}, {"状态", "地图", "结束游戏"})
+                                  for b in row["buttons"]}, {"状态", "地图", "结束游戏", "银行"})
                 self.assertEqual(game.io.materials.pending_delete, set())
                 # A fresh /地图 retries the real current board as one Markdown, not old settlement.
                 event.bot.api.post_group_message = original
@@ -796,11 +796,11 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                     labels = [b.get("label", b.get("render_data", {}).get("label"))
                               for row in rows for b in row["buttons"]]
                     if menu == "lobby":
-                        self.assertTrue({"状态", "地图", "结束游戏"}.isdisjoint(labels))
+                        self.assertTrue({"状态", "地图", "结束游戏", "银行"}.isdisjoint(labels))
                         self.assertIn("取消房间", labels)
                         self.assertNotIn("开始", labels)
                     else:
-                        for label in ("状态", "地图", "结束游戏"):
+                        for label in ("状态", "地图", "结束游戏", "银行"):
                             self.assertEqual(labels.count(label), 1)
                     if menu == "auction":
                         bid = rows[0]["buttons"][0]

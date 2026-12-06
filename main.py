@@ -377,6 +377,8 @@ class MonopolyPlugin(star.Star):
                 return await self.manager.map(group_id, user_id)
             if data.get("cmd") == "状态":
                 return await self.manager.status(group_id, user_id)
+            if data.get("cmd") == "银行":
+                return await self.manager.bank_status(group_id, user_id, expected_game=game.game_id)
             return "无效的查询按钮。"
         if operation == "cancel":
             return "已取消本次操作。"

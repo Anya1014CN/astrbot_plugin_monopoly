@@ -73,12 +73,12 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         await self.command("/大富翁 创建")
         await self.command("/大富翁 加入", "open-2")
         await self.command("/大富翁 开始")
-        self.assertEqual(self.labels(), {"状态", "地图", "结束游戏"})
+        self.assertEqual(self.labels(), {"状态", "地图", "结束游戏", "银行"})
         await self.command("/大富翁")
-        self.assertEqual(self.labels(), {"状态", "地图", "结束游戏"})
+        self.assertEqual(self.labels(), {"状态", "地图", "结束游戏", "银行"})
         result = (await self.command("/大富翁 帮助"))[0]
         self.assertEqual({b.label for row in result.chain if hasattr(row, "buttons") for b in row.buttons},
-                         {"状态", "地图", "结束游戏"})
+                         {"状态", "地图", "结束游戏", "银行"})
 
     async def test_room_cancel_confirmation_only_has_relevant_actions_and_closes_room(self):
         await self.command("/大富翁 创建")
@@ -164,6 +164,17 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(replacement.phase_token, old.phase_token)
         self.plugin.manager._cancel(old.phase_task)
         self.plugin.manager._cancel(old.idle_task)
+
+    async def test_bank_button_survives_phase_change(self):
+        await self.command("/大富翁 创建")
+        await self.command("/大富翁 加入", "open-2")
+        await self.command("/大富翁 开始")
+        data = next(b.action.data for b in self.buttons() if b.label == "银行")
+        game = self.plugin.manager.games["group-openid"]
+        self.plugin.manager._phase(game, "manage", 60)
+        self.assertEqual(await self.click_data(data, "open-2"), [])
+        self.assertIn("房屋 32/32 栋", self.context.payloads[-1]["markdown"]["content"])
+        self.assertIn("银行", self.labels())
 
     async def test_natural_finish_does_not_attach_controls_to_result(self):
         await self.command("/大富翁 创建")

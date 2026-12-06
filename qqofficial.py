@@ -42,7 +42,8 @@ def utility_rows(group_id: str, game: Any = None) -> list[Any]:
     base = {"g": group_id, "n": game.game_id}
     choices = (("状态", {"op": "query", "cmd": "状态"}),
                ("地图", {"op": "query", "cmd": "地图"}),
-               ("结束游戏", {"op": "confirm_end"}))
+               ("结束游戏", {"op": "confirm_end"}),
+               ("银行", {"op": "query", "cmd": "银行"}))
     buttons = [Comp.Button(id=f"{BUTTON_PREFIX}utility-{index}", label=label,
                           action=Comp.Button.CallbackAction(data={**base, **data}),
                           style=Comp.Button.Style("danger" if index == 2 else "default"))
@@ -257,7 +258,7 @@ class QQOfficialIO:
     def _rows(game: Any, choices: list[Choice]) -> list[Any]:
         choices = [choice for choice in choices
                    if choice.data.get("op") != "confirm_end" and not
-                   (choice.data.get("op") == "query" and choice.data.get("cmd") in {"状态", "地图"})]
+                   (choice.data.get("op") == "query" and choice.data.get("cmd") in {"状态", "地图", "银行"})]
         if len(choices) > 6:
             raise ValueError("操作选项过多，请分页显示")
         buttons = []

@@ -665,11 +665,14 @@ class GameManager:
             return (f"第 {game.round_no} 轮，阶段：{game.phase}；"
                     f"当前：{game.players[game.current_id].name}。")
 
-    async def bank_status(self, group_id: str) -> str:
+    async def bank_status(self, group_id: str, requester_id: str | None = None, *,
+                          expected_game: str | None = None) -> str:
         async with self.lock:
             game = self.games.get(group_id)
             if game is None or game.phase == "lobby":
                 return "开局后可查询本局银行。"
+            if expected_game is not None and game.game_id != expected_game:
+                return ""
             houses, hotels = building_stock(game)
             unowned = sum(deed.owner is None for deed in game.deeds.values())
             status = [f"银行库存\n未售地产 {unowned} 块 · 房屋 {houses}/32 栋 · 酒店 {hotels}/12 座"]
@@ -678,7 +681,11 @@ class GameManager:
             if game.bank_auctions:
                 status.append(f"另有 {len(game.bank_auctions)} 块收回地产等待拍卖。")
             status.append("机器人负责售地、竞拍、发薪、收税、抵押赎回和破产清算。")
-            return "\n".join(status)
+            message = "\n".join(status)
+            if requester_id is not None:
+                await self._say(game, message, target=requester_id)
+                return ""
+            return message
 
     async def map(self, group_id: str, requester_id: str | None = None) -> str:
         async with self.lock:
