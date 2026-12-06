@@ -52,26 +52,35 @@ def menu_choices(game: Game, menu: str) -> list[Choice]:
         ]
     if menu == "auction":
         return [_command("弃拍", "弃拍")]
+    if menu == "rent":
+        return [_command("收租", "收租", style="success"),
+                _command("掷骰", "下位掷骰", style="primary")]
+    if menu == "inherit":
+        return [_command("立即赎回", "继承赎回", style="success"),
+                _command("先付利息", "继承付息")]
     if menu == "manage_prompt":
         return [
             _command("进入经营", "经营", style="primary"),
-            _command("结束回合", "结束回合", style="success"),
+            _command("继续掷骰" if game.extra_roll else "结束回合", "结束回合", style="success"),
             _query("地图", "地图"),
         ]
     if menu == "debt":
         return [Choice("卖房筹款", {"op": "nav", "step": "deeds", "cmd": "卖房"}),
                 Choice("抵押筹款", {"op": "nav", "step": "deeds", "cmd": "抵押"}),
-                Choice("交易筹款", {"op": "nav", "step": "target"}, "primary"),
+                Choice("私聊交易" if getattr(game.io, "private_actions", False) else "交易筹款",
+                       {"op": "nav", "step": "target"}, "primary"),
                 _command("偿还欠款", "偿还", style="success"),
                 _command("自动清算", "清算", style="danger")]
     if menu == "manage":
         return [
-            Choice("建房", {"op": "nav", "step": "deeds", "cmd": "建房"}),
+            Choice("私聊建房" if getattr(game.io, "private_actions", False) else "建房",
+                   {"op": "nav", "step": "deeds", "cmd": "建房"}),
             Choice("卖房", {"op": "nav", "step": "deeds", "cmd": "卖房"}),
             Choice("抵押", {"op": "nav", "step": "deeds", "cmd": "抵押"}),
             Choice("赎回", {"op": "nav", "step": "deeds", "cmd": "赎回"}),
-            Choice("交易", {"op": "nav", "step": "target"}, "primary"),
-            _command("结束回合", "结束回合", style="success"),
+            Choice("私聊交易" if getattr(game.io, "private_actions", False) else "交易",
+                   {"op": "nav", "step": "target"}, "primary"),
+            _command("继续掷骰" if game.extra_roll else "结束回合", "结束回合", style="success"),
             _query("地图", "地图"),
             _query("状态", "状态"),
             Choice("结束游戏", {"op": "confirm_end"}, "danger"),

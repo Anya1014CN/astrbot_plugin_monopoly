@@ -11,8 +11,7 @@ from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.core.config.astrbot_config import AstrBotConfig
 
 from .buttons import Choice, wizard_choices
-from .board import BOARD, tile_label
-from .engine import GameManager, Settings, TradeDraft, addressed_message, allowed, trade_help
+from .engine import GameManager, Settings, addressed_message, allowed, trade_help
 from .errors import describe_error
 from .onebot import OneBotIO, command_parts, mentioned_user
 
@@ -25,6 +24,7 @@ class MonopolyPlugin(star.Star):
         self.config = config
         self.manager = GameManager()
         self.official_names: dict[tuple[str, str], str] = {}
+        self.private_links: dict[str, tuple[float, str, str]] = {}
 
     async def terminate(self) -> None:
         await self.manager.shutdown()
@@ -86,7 +86,7 @@ class MonopolyPlugin(star.Star):
     def _help() -> str:
         return (
             "开局：/大富翁 创建；QQ 官方群友点击报名消息中的「加入游戏」一键报名，OneBot 群友发送 /大富翁 加入。至少 2 人后房主可 /大富翁 开始，满员也会自动开始。\n"
-            "行动：轮到玩家后机器人自动掷一枚六面骰。落在银行空地可 /大富翁 购买 或 /大富翁 放弃。"
+            "行动：机器人自动掷双骰。同点结算后自动续掷，连续三次同点直接入狱。落在银行空地可 /大富翁 购买 或 /大富翁 放弃。"
             "竞拍示例：/大富翁 出价 100；退出竞拍：/大富翁 弃拍。\n"
             "经营示例：/大富翁 建房 01；也可把“建房”换成“卖房”“抵押”“赎回”。"
             "交易示例：/大富翁 交易 @对方 买 01 100（你付 ¥100 买对方 01 号地）；"
@@ -162,6 +162,8 @@ class MonopolyPlugin(star.Star):
             parts = command_parts(event.message_obj.message, event.get_message_str())
             mentions = []
         if not parts:
+            if official and not event.get_group_id():
+                return await self._private_dispatch(event, [])
             if official and event.get_group_id() and str(event.get_group_id()) in self.manager.games:
                 return await self.manager.status(str(event.get_group_id()), str(event.get_sender_id()))
             return self._help()
@@ -169,11 +171,27 @@ class MonopolyPlugin(star.Star):
         if command == "帮助":
             return trade_help() if args and args[0] == "交易" else self._help()
         if not event.get_group_id():
+            if official:
+                return await self._private_dispatch(event, parts)
             return "请在 QQ 群聊中使用大富翁指令。"
         if not official and (not hasattr(event, "bot") or not hasattr(event.bot, "call_action")):
             return "此插件仅支持 OneBot v11 或 QQ 官方机器人。"
         group_id = str(event.get_group_id())
         user_id = str(event.get_sender_id())
+        if official and command == "私聊":
+            game = self.manager.games.get(group_id)
+            if not game or user_id not in game.active():
+                return "请先加入本群对局。"
+            if len(args) != 1:
+                return "先私聊机器人发送 /大富翁 绑定，再把私聊里收到的绑定码带回这里发送 /大富翁 私聊 绑定码。"
+            pending = self.private_links.pop(args[0], None)
+            if not pending or pending[0] <= self.manager.clock():
+                return "绑定码无效或已过期，请在私聊重新生成。"
+            if any(member != user_id and identity[0] == pending[1]
+                   for member, identity in game.io.private_members.items()):
+                return "该私聊已绑定本局的另一位玩家。"
+            game.io.private_members[user_id] = pending[1:]
+            return "已绑定，可在私聊使用 /大富翁。"
         if command == "创建":
             return await self._create_game(event)
         if command == "加入":
@@ -193,7 +211,7 @@ class MonopolyPlugin(star.Star):
             if not self._authorized(event, "end"):
                 return "你没有结束或重置游戏的权限。"
             return await self.manager.end(group_id, user_id)
-        actions = {"掷骰", "保释", "购买", "放弃", "出价", "弃拍", "经营", "建房", "卖房",
+        actions = {"掷骰", "收租", "下位掷骰", "保释", "购买", "放弃", "出价", "弃拍", "经营", "建房", "卖房",
                    "报价", "出狱卡", "偿还", "清算",
                    "抵押", "赎回", "交易", "接受", "拒绝", "结束回合"}
         if command not in actions:
@@ -205,6 +223,47 @@ class MonopolyPlugin(star.Star):
         else:
             target = mentioned_user(event.message_obj.message, str(event.message_obj.self_id))
         return await self.manager.action(group_id, user_id, command, args, target)
+
+    async def _private_dispatch(self, event: AstrMessageEvent, parts: list[str]) -> str:
+        openid = str(event.get_sender_id())
+        msg_id = getattr(event.message_obj, "message_id", None)
+        if not openid or not msg_id:
+            return "QQ 单聊消息缺少用户标识或消息编号。"
+        if parts == ["绑定"]:
+            now = self.manager.clock()
+            self.private_links = {code: item for code, item in self.private_links.items()
+                                  if item[0] > now and item[1] != openid}
+            code = secrets.token_hex(6)
+            self.private_links[code] = (now + 300, openid, msg_id)
+            return f"请在你的游戏群发送 /大富翁 私聊 {code}，五分钟内有效。"
+        matches = []
+        for game in self.manager.games.values():
+            for member, identity in getattr(game.io, "private_members", {}).items():
+                if identity[0] == openid and member in game.active():
+                    game.io.private_members[member] = (openid, msg_id)
+                    matches.append((game, member))
+        if not matches:
+            return "发送 /大富翁 绑定，把单聊与群内玩家身份关联。"
+        if len(parts) >= 2 and parts[0] == "对局":
+            matches = [(g, member) for g, member in matches if g.game_id == parts[1]]
+            parts = parts[2:]
+        elif len(parts) == 2 and parts[0] in {"接受", "拒绝"}:
+            matches = [(g, member) for g, member in matches if parts[1] in g.private_trades]
+        if len(matches) != 1:
+            ids = "、".join(g.game_id for g, _ in matches)
+            return f"请用 /大富翁 对局 编号 操作。你的匹配对局：{ids or '无'}。"
+        game, member = matches[0]
+        if not parts:
+            players = "、".join(f"{index + 1}号 {game.players[uid].name}"
+                               for index, uid in enumerate(game.order) if uid in game.active())
+            return (f"对局 {game.game_id}，玩家：{players}\n"
+                    "/大富翁 建房 01\n/大富翁 交易 2 买 01 100\n"
+                    "/大富翁 交易 2 卖 01 100\n/大富翁 交易 2 换 01 03")
+        command, *args = parts
+        target = None
+        if command == "交易" and args and args[0].isdecimal() and 1 <= int(args[0]) <= len(game.order):
+            target = game.order[int(args.pop(0)) - 1]
+        return await self.manager.action(game.group_id, member, command, args, target, private=True)
 
     async def _create_game(self, event: AstrMessageEvent) -> str:
         if not self._authorized(event, "create"):
@@ -315,41 +374,13 @@ class MonopolyPlugin(star.Star):
                 return "按钮内容无效，请使用最新消息中的按钮。"
             if target is not None and not isinstance(target, str):
                 return "按钮内容无效，请使用最新消息中的按钮。"
-            return await self.manager.action(group_id, user_id, command, args, target)
+            return await self.manager.action(group_id, user_id, command, args, target,
+                                             expected_phase=data["t"])
         if operation == "trade_input":
-            async with self.manager.lock:
-                if self.manager.games.get(group_id) is not game or game.phase not in {"manage", "debt"}:
-                    return "经营阶段已经结束，请使用最新消息中的按钮。"
-                if data.get("t") != game.phase_token:
-                    return "按钮已过期，请使用最新消息中的按钮。"
-                if user_id != game.current_id or game.players[user_id].bankrupt:
-                    return "只有当前玩家可以填写交易报价。"
-                target, mode, tile, take = (data.get("to"), data.get("mode"),
-                                            data.get("tile"), data.get("take"))
-                if (target not in game.active() or target == user_id or
-                        mode not in {"buy", "sell", "swap_pay", "swap_receive"} or
-                        not isinstance(tile, int) or tile not in game.deeds or
-                        (mode.startswith("swap") and (not isinstance(take, int) or take not in game.deeds))):
-                    return "交易选择已失效，请重新选择对象和地产。"
-                from .buttons import _tradable
-                owner = target if mode == "buy" else user_id
-                if tile not in _tradable(game, owner) or (mode.startswith("swap") and take not in _tradable(game, target)):
-                    return "地产归属或建筑状态已变化，请重新选择可交易地产。"
-                token = secrets.token_hex(4)
-                self.manager._touch(game)
-                self.manager._phase(game, "debt" if game.debt else "manage", game.settings.choice_seconds)
-                game.trade_drafts[token] = TradeDraft(user_id, target, mode, tile,
-                                                       take if isinstance(take, int) else None,
-                                                       game.phase_token)
-                direction = ("我补" if mode == "swap_pay" else "对方补" if mode == "swap_receive"
-                             else "你支付" if mode == "buy" else "你收取")
-                detail = f"与 {game.players[target].name} 交易 {tile:02d} {tile_label(BOARD[tile])}"
-                if mode.startswith("swap"):
-                    detail += f" 换 {take:02d} {tile_label(BOARD[take])}"
-                detail += f"（{direction}）"
-                await game.io.send_trade_input_prompt(token, user_id, detail)
-            return ""
+            return "请在私聊中发起交易。"
         if operation == "nav":
+            if data.get("step") not in {"root", "deeds"} or data.get("cmd") == "建房":
+                return "请私聊机器人发送 /大富翁 绑定，绑定后在私聊建房或交易。"
             async with self.manager.lock:
                 if self.manager.games.get(group_id) is not game or game.phase not in {"manage", "debt"}:
                     return "经营阶段已经结束，请使用最新消息中的按钮。"

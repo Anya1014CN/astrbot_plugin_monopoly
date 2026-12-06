@@ -64,6 +64,7 @@ class QQOfficialIO:
     combine_queued_messages = True
     interactive_buttons = True
     combine_state_markdown = True
+    private_actions = True
 
     def __init__(self, event: Any, group_id: str) -> None:
         self.event = event
@@ -72,6 +73,21 @@ class QQOfficialIO:
         self.names: dict[str, str] = {}
         self.unresolved_names: set[str] = set()
         self.materials = MarkdownMaterials()
+        self.private_members: dict[str, tuple[str, str]] = {}
+
+    async def private_message(self, member: str, content: str) -> None:
+        from botpy.http import Route
+
+        user_openid, msg_id = self.private_members[member]
+        api = self.event.bot.api
+        post = getattr(api, "post_c2c_message", None)
+        payload = {"content": content, "msg_type": 0, "msg_id": msg_id,
+                   "msg_seq": random.randint(1, 10000)}
+        if callable(post):
+            await post(openid=user_openid, **payload)
+        else:
+            route = Route("POST", "/v2/users/{openid}/messages", openid=user_openid)
+            await api._http.request(route, json=payload)
 
     def bind_event(self, event: Any) -> None:
         self.event = event
@@ -221,7 +237,7 @@ class QQOfficialIO:
         if game.debt is not None:
             remaining = max(1.0, game.debt.deadline - time.monotonic())
             return min(float(game.settings.choice_seconds), remaining) if game.phase == "trade" else remaining
-        if game.phase == "manage_prompt":
+        if game.phase in {"manage_prompt", "rent"}:
             return float(game.settings.quick_manage_seconds)
         return float(game.settings.choice_seconds)
 

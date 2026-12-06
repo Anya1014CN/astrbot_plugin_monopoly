@@ -19,6 +19,7 @@ class Tile:
     price: int = 0
     house_cost: int = 0
     rent: tuple[int, ...] = ()
+    tax: int = 0
 
     @property
     def purchasable(self) -> bool:
@@ -42,9 +43,8 @@ def load_board(path: Path | None = None) -> tuple[Tile, ...]:
             if len(tile.rent) != 6 or tile.house_cost <= 0:
                 raise ValueError(f"地产 {tile.index} 缺少六级租金或建造价格")
             groups.setdefault(tile.color, []).append(tile.index)
-    if len(groups) != 6 or any([index // BOARD_SIDE for index in indices] != [0, 1, 2, 3]
-                               for indices in groups.values()):
-        raise ValueError("必须配置六组每边各一块的同色地产")
+    if sorted(map(len, groups.values())) != [2, 2, 3, 3, 3, 3, 3, 3]:
+        raise ValueError("经典棋盘须包含两个两地色组和六个三地色组")
     return tiles
 
 
@@ -52,8 +52,8 @@ BOARD = load_board()
 RAIL_INDICES = tuple(tile.index for tile in BOARD if tile.kind == "rail")
 
 COLOR_NAMES = {
-    "coral": "红", "amber": "黄", "lime": "绿",
-    "teal": "青", "blue": "蓝", "violet": "紫",
+    "brown": "棕", "cyan": "浅蓝", "pink": "粉", "orange": "橙",
+    "red": "红", "yellow": "黄", "green": "绿", "navy": "深蓝",
 }
 
 

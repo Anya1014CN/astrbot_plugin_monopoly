@@ -86,7 +86,7 @@ class AuctionTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(await self.bid("a", value))
         self.assertEqual(self.g.bids, {})
         await self.bid("a", 100)
-        self.assertIn("至少 ¥110", await self.bid("b", 109))
+        self.assertIn("至少 ¥101", await self.bid("b", 100))
         self.assertEqual(self.g.bids, {"a": 100})
 
     async def test_expired_bid_settles_previous_highest_without_accepting_it(self):

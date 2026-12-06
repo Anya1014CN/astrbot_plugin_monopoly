@@ -35,7 +35,6 @@ class ProgressionTests(unittest.IsolatedAsyncioTestCase):
         self.game = self.manager.games["g"]
         self.game.order = ["a", "b", "c"]
         self.game.turn_index = 0
-        self.game.prices = {t.index: t.price for t in BOARD if t.purchasable}
 
     async def asyncTearDown(self):
         await self.manager.shutdown()
@@ -155,7 +154,8 @@ class ProgressionTests(unittest.IsolatedAsyncioTestCase):
         p.position, p.cash, p.jailed, p.jail_attempts = JAIL_INDEX, 0, True, 2
         g.deeds[3].owner = "a"
         class Dice:
-            def randint(self, low, high): return 3
+            values = iter((1, 2))
+            def randint(self, low, high): return next(self.values)
         self.manager.rng = Dice()
         await self.manager._roll(g)
         self.assertEqual(p.position, JAIL_INDEX)
@@ -212,9 +212,9 @@ class ProgressionTests(unittest.IsolatedAsyncioTestCase):
         idx = next(i for i, card in enumerate(CARDS["community"]) if card[2] == "collect")
         g.decks["community"] = [idx]
         await self.manager._event(g, "community", 1)
-        self.assertEqual(g.players["a"].cash, 1525)
+        self.assertEqual(g.players["a"].cash, 1515)
         self.assertEqual(g.players["b"].cash, 0)
-        self.assertEqual(g.players["c"].cash, 1480)
+        self.assertEqual(g.players["c"].cash, 1490)
 
     async def test_prefilled_trade_owner_expiry_balance_and_duplicate_commands(self):
         g = self.game
@@ -260,13 +260,13 @@ class ProgressionTests(unittest.IsolatedAsyncioTestCase):
         g = self.game
         g.players["a"].position = 32
         idx = next(i for i, card in enumerate(CARDS["chance"])
-                   if card[2] == "move" and BOARD[card[3]].kind == "utility")
+                   if card[2] == "utility")
         g.decks["chance"] = [idx]
         self.assertTrue(await self.manager._event(g, "chance", 4))
-        self.assertEqual(g.players["a"].position, 14)
+        self.assertEqual(g.players["a"].position, 12)
         self.assertEqual(g.players["a"].cash, 1700)
         self.assertEqual(g.phase, "buy")
-        self.assertEqual(g.pending_tile, 14)
+        self.assertEqual(g.pending_tile, 12)
 
     async def test_finished_game_send_failure_does_not_claim_game_still_exists(self):
         g = self.game

@@ -20,8 +20,8 @@ INK = "#20313b"
 MUTED = "#4f626d"
 PAPER = "#eef3f4"
 COLORS = {
-    "coral": "#e53935", "amber": "#ffc107", "lime": "#169b45",
-    "teal": "#00bcd4", "blue": "#2444d6", "violet": "#9824bd",
+    "brown": "#794630", "cyan": "#75c8e8", "pink": "#db65bb", "orange": "#ed831c",
+    "red": "#d93535", "yellow": "#f4d528", "green": "#168848", "navy": "#263aae",
 }
 TOKENS = ["#dc463b", "#1879c7", "#268044", "#914ab5", "#ca7109", "#344c5b"]
 TILE_X0, TILE_Y0 = 90, 85
@@ -289,7 +289,7 @@ def render_board(game: Game) -> bytes:
             captions = {"go": "+¥200", "jail": "探访 / 关押",
                         "free": (f"奖励 ¥{game.settings.free_parking_bonus}"
                                  if game.settings.free_parking_bonus else "免费休息"),
-                        "goto_jail": "立即入狱", "tax": "-¥100", "chance": "抽取事件",
+                        "goto_jail": "立即入狱", "tax": f"-¥{tile.tax}", "chance": "抽取事件",
                         "community": "抽取事件"}
             caption = captions.get(tile.kind, "")
             if caption:
@@ -384,10 +384,10 @@ def render_event(title: str, description: str) -> bytes:
     image = Image.new("RGBA", (900, 460), PAPER)
     draw = ImageDraw.Draw(image)
     draw.rounded_rectangle((24, 24, 876, 436), radius=10, fill="white", outline=INK, width=3)
-    draw.rectangle((24, 24, 876, 45), fill=COLORS["amber"])
+    draw.rectangle((24, 24, 876, 45), fill=COLORS["yellow"])
     _paste_icon(image, "card", 74, 92, 96)
     draw.text((200, 93), title, font=_fit(draw, title, 600, 47), fill=INK)
-    draw.line((76, 208, 824, 208), fill=COLORS["amber"], width=4)
+    draw.line((76, 208, 824, 208), fill=COLORS["yellow"], width=4)
     draw.text((76, 244), description, font=_fit(draw, description, 748, 29), fill=INK)
     draw.text((76, 372), "大富翁 · 事件", font=_font(18), fill=MUTED)
     return _png(image)
