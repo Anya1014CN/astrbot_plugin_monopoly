@@ -24,7 +24,7 @@ class MonopolyPlugin(star.Star):
         self.config = config
         self.manager = GameManager()
         self.official_names: dict[tuple[str, str], str] = {}
-        self.private_links: dict[str, tuple[float, str, str]] = {}
+        self.private_choices: dict[str, tuple[float, str, str, dict]] = {}
 
     async def terminate(self) -> None:
         await self.manager.shutdown()
@@ -178,20 +178,6 @@ class MonopolyPlugin(star.Star):
             return "此插件仅支持 OneBot v11 或 QQ 官方机器人。"
         group_id = str(event.get_group_id())
         user_id = str(event.get_sender_id())
-        if official and command == "私聊":
-            game = self.manager.games.get(group_id)
-            if not game or user_id not in game.active():
-                return "请先加入本群对局。"
-            if len(args) != 1:
-                return "先私聊机器人发送 /大富翁 绑定，再把私聊里收到的绑定码带回这里发送 /大富翁 私聊 绑定码。"
-            pending = self.private_links.pop(args[0], None)
-            if not pending or pending[0] <= self.manager.clock():
-                return "绑定码无效或已过期，请在私聊重新生成。"
-            if any(member != user_id and identity[0] == pending[1]
-                   for member, identity in game.io.private_members.items()):
-                return "该私聊已绑定本局的另一位玩家。"
-            game.io.private_members[user_id] = pending[1:]
-            return "已绑定，可在私聊使用 /大富翁。"
         if command == "创建":
             return await self._create_game(event)
         if command == "加入":
@@ -225,45 +211,114 @@ class MonopolyPlugin(star.Star):
         return await self.manager.action(group_id, user_id, command, args, target)
 
     async def _private_dispatch(self, event: AstrMessageEvent, parts: list[str]) -> str:
-        openid = str(event.get_sender_id())
+        openid = event.get_sender_id()
         msg_id = getattr(event.message_obj, "message_id", None)
         if not openid or not msg_id:
             return "QQ 单聊消息缺少用户标识或消息编号。"
-        if parts == ["绑定"]:
-            now = self.manager.clock()
-            self.private_links = {code: item for code, item in self.private_links.items()
-                                  if item[0] > now and item[1] != openid}
-            code = secrets.token_hex(6)
-            self.private_links[code] = (now + 300, openid, msg_id)
-            return f"请在你的游戏群发送 /大富翁 私聊 {code}，五分钟内有效。"
-        matches = []
-        for game in self.manager.games.values():
-            for member, identity in getattr(game.io, "private_members", {}).items():
-                if identity[0] == openid and member in game.active():
-                    game.io.private_members[member] = (openid, msg_id)
-                    matches.append((game, member))
-        if not matches:
-            return "发送 /大富翁 绑定，把单聊与群内玩家身份关联。"
-        if len(parts) >= 2 and parts[0] == "对局":
-            matches = [(g, member) for g, member in matches if g.game_id == parts[1]]
-            parts = parts[2:]
-        elif len(parts) == 2 and parts[0] in {"接受", "拒绝"}:
-            matches = [(g, member) for g, member in matches if parts[1] in g.private_trades]
-        if len(matches) != 1:
-            ids = "、".join(g.game_id for g, _ in matches)
-            return f"请用 /大富翁 对局 编号 操作。你的匹配对局：{ids or '无'}。"
-        game, member = matches[0]
+        game = next((g for g in self.manager.games.values()
+                     if getattr(g.io, "private_actions", False) and str(openid) in g.active()), None)
+        if game is None:
+            return "找不到你的 QQ 官方群对局。请先在游戏群加入，并从群内按钮打开单聊。"
+        member = str(openid)
+        game.io.private_replies[member] = msg_id
         if not parts:
-            players = "、".join(f"{index + 1}号 {game.players[uid].name}"
-                               for index, uid in enumerate(game.order) if uid in game.active())
-            return (f"对局 {game.game_id}，玩家：{players}\n"
-                    "/大富翁 建房 01\n/大富翁 交易 2 买 01 100\n"
-                    "/大富翁 交易 2 卖 01 100\n/大富翁 交易 2 换 01 03")
+            return await self._open_private(event, game, "菜单")
+        if parts[0] == "对局":
+            if len(parts) < 3 or parts[1] != game.game_id:
+                return "这条单聊操作已过期，请重新打开菜单。"
+            parts = parts[2:]
         command, *args = parts
+        if command == "菜单操作":
+            entry = self.private_choices.get(args[0]) if len(args) == 1 else None
+            if not entry or entry[0] <= self.manager.clock() or entry[1:3] != (game.game_id, member):
+                return "按钮已过期，请重新打开私聊菜单。"
+            if entry[3]["op"] == "command":
+                del self.private_choices[args[0]]
+            return await self._send_private_choices(game, member, entry[3])
         target = None
         if command == "交易" and args and args[0].isdecimal() and 1 <= int(args[0]) <= len(game.order):
             target = game.order[int(args.pop(0)) - 1]
-        return await self.manager.action(game.group_id, member, command, args, target, private=True)
+        result = await self.manager.action(game.group_id, member, command, args, target, private=True,
+                                           expected_game=game.game_id)
+        if command == "交易" and result.startswith("无法私聊"):
+            try:
+                await game.io.private_message(member, result, [
+                    ("重试发送", f"/大富翁 对局 {game.game_id} 交易 {game.order.index(target) + 1} {' '.join(args)}", True),
+                ])
+                return ""
+            except Exception:
+                return result
+        return result
+
+    async def _open_private(self, event: AstrMessageEvent, game, mode: str) -> str:
+        member = str(event.get_sender_id())
+        if game.phase == "lobby" or member not in game.active():
+            return "只有进行中对局的玩家可以使用私聊操作。"
+        step = {"建房": "deeds", "交易": "target", "菜单": "root"}[mode]
+        try:
+            return await self._send_private_choices(game, member, {"op": "nav", "step": step, "cmd": mode})
+        except Exception as exc:
+            notice = (f"QQ 单聊发送失败。{describe_error(exc)}。"
+                      "请确认能打开与机器人的单聊，在单聊发送 /大富翁，再回群点「重试私聊」。")
+            if not event.get_group_id():
+                return notice
+            try:
+                await game.io.send_options(notice, [
+                    Choice("重试私聊", {"op": "private_open", "mode": mode}, "primary"),
+                ], show_utilities=False)
+                return ""
+            except Exception:
+                return notice + " 也可再次点击原按钮。"
+
+    async def _send_private_choices(self, game, member: str, data: dict) -> str:
+        if data["op"] == "command":
+            command, args = data["cmd"], data.get("args", [])
+            # Use the same submission path for button-only trades and priced offers.
+            if command != "交易":
+                result = await self.manager.action(game.group_id, member, command, args, private=True,
+                                                   expected_game=game.game_id)
+                if result != "建造完成。":
+                    return result
+                data = {"op": "nav", "step": "deeds", "cmd": "建房"}
+            else:
+                result = await self.manager.action(game.group_id, member, command, args, data["to"],
+                                                   private=True, expected_game=game.game_id)
+                if result.startswith("无法私聊"):
+                    await game.io.private_message(member, result, [
+                        ("重试发送", self._private_choice_command(game, member, data), True),
+                    ])
+                    return ""
+                return result
+        try:
+            title, choices = wizard_choices(game, member, data, private=True)
+        except ValueError as exc:
+            title, choices = str(exc), []
+        if not choices:
+            choices = [Choice("返回菜单", {"op": "nav", "step": "root"})]
+        buttons = []
+        for choice in choices:
+            action = choice.data
+            if action["op"] == "trade_input":
+                player_number = game.order.index(action["to"]) + 1
+                mode, tile = action["mode"], action["tile"]
+                if mode in {"buy", "sell"}:
+                    terms = f"{'买' if mode == 'buy' else '卖'} {tile:02d}"
+                else:
+                    terms = f"换 {tile:02d} {action['take']:02d} {'补' if mode == 'swap_pay' else '收'}"
+                command = f"/大富翁 对局 {game.game_id} 交易 {player_number} {terms} "
+                buttons.append((choice.label, command, False))
+            else:
+                buttons.append((choice.label, self._private_choice_command(game, member, action), True))
+        await game.io.private_message(member, title, buttons)
+        return ""
+
+    def _private_choice_command(self, game, member: str, data: dict) -> str:
+        now = self.manager.clock()
+        self.private_choices = {code: entry for code, entry in self.private_choices.items()
+                                if entry[0] > now}
+        code = secrets.token_hex(8)
+        self.private_choices[code] = (now + 300, game.game_id, member, data)
+        return f"/大富翁 对局 {game.game_id} 菜单操作 {code}"
 
     async def _create_game(self, event: AstrMessageEvent) -> str:
         if not self._authorized(event, "create"):
@@ -329,6 +384,11 @@ class MonopolyPlugin(star.Star):
             return "本群没有进行中的大富翁游戏。"
         if data.get("n") is not None and data.get("n") != game.game_id:
             return "这枚按钮属于已结束的对局，请查看最新游戏消息。"
+        if operation == "private_open" and data.get("n") == game.game_id:
+            mode = data.get("mode")
+            if mode not in {"建房", "交易", "菜单"}:
+                return "私聊菜单无效。"
+            return await self._open_private(event, game, mode)
         if operation in {"confirm_cancel_room", "cancel_room"}:
             if data.get("n") != game.game_id:
                 return "房间按钮已过期，请查看最新报名消息。"
@@ -380,7 +440,7 @@ class MonopolyPlugin(star.Star):
             return "请在私聊中发起交易。"
         if operation == "nav":
             if data.get("step") not in {"root", "deeds"} or data.get("cmd") == "建房":
-                return "请私聊机器人发送 /大富翁 绑定，绑定后在私聊建房或交易。"
+                return "请使用群内最新的私聊建房或交易按钮。"
             async with self.manager.lock:
                 if self.manager.games.get(group_id) is not game or game.phase not in {"manage", "debt"}:
                     return "经营阶段已经结束，请使用最新消息中的按钮。"

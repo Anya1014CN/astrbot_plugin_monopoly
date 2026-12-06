@@ -363,6 +363,7 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
                            if isinstance(message, list) for part in message if part["type"] == "text")
         self.assertIn("房规奖励 ¥120", all_text)
 
+        await self.manager.end("100")
         game = await self.start(group="200")
         game.players["1"].position = 17
         self.manager.rng = FixedRandom([1, 2])
@@ -431,12 +432,17 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
     async def test_timeouts_and_multigroup_isolation(self):
         game = await self.start()
         other_io = FakeIO()
-        other = await self.start("101", other_io)
+        self.assertIn("其他群", await self.manager.create("101", "1", other_io, Settings(player_count=2)))
+        self.assertEqual(await self.manager.create("101", "3", other_io, Settings(player_count=2)), "")
+        self.assertIn("其他群", await self.manager.join("101", "2"))
+        self.assertEqual(await self.manager.join("101", "4"), "")
+        other = self.manager.games["101"]
         await self.auto_roll(game)
         self.assertEqual(game.players["1"].position, 3)
-        self.assertEqual(other.current_id, "1")
+        self.assertEqual(other.current_id, "3")
         await self.manager.end("100")
         self.assertIn("101", self.manager.games)
+        self.assertEqual(await self.manager.create("102", "1", self.io, Settings()), "")
 
     async def test_event_image_and_map_are_rendered(self):
         game = await self.start()
@@ -454,7 +460,7 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.manager.games["200"].phase, "buy")
 
         idle = Settings(player_count=2, inactivity_minutes=0)
-        await self.manager.create("201", "1", self.io, idle)
+        await self.manager.create("201", "3", self.io, idle)
         await asyncio.sleep(0.05)
         self.assertNotIn("201", self.manager.games)
         self.assertTrue(any("无人有效操作" in str(message) for message in self.io.messages))

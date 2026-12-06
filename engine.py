@@ -505,6 +505,8 @@ class GameManager:
                 if self.games[group_id].phase == "lobby":
                     return "本群已有报名房间，请加入，或先取消该房间。"
                 return "本群已有大富翁游戏，请先结束或重置。"
+            if any(user_id in game.active() for game in self.games.values()):
+                return "你已在其他群的大富翁报名或参赛，请先退出报名或等对局结束。"
             if display_name:
                 name = display_name
             else:
@@ -530,6 +532,8 @@ class GameManager:
                 return "本群没有可加入的报名局。"
             if user_id in game.players:
                 return "你已经报名。"
+            if any(user_id in other.active() for other in self.games.values() if other is not game):
+                return "你已在其他群的大富翁报名或参赛，请先退出报名或等对局结束。"
             if display_name:
                 name = display_name
             else:
@@ -699,11 +703,13 @@ class GameManager:
 
     async def action(self, group_id: str, user_id: str, command: str, args: list[str],
                      target: str | None = None, *, private: bool = False,
-                     expected_phase: int | None = None) -> str:
+                     expected_phase: int | None = None, expected_game: str | None = None) -> str:
         async with self.lock:
             game = self.games.get(group_id)
             if not game:
                 return "本群没有进行中的大富翁游戏，请先发送 /大富翁 创建。"
+            if expected_game is not None and game.game_id != expected_game:
+                return "这条操作属于已结束的对局。"
             if expected_phase is not None and game.phase_token != expected_phase:
                 return "游戏已经进入下一阶段，请使用最新消息中的按钮。"
             if game.phase == "lobby":
@@ -716,7 +722,7 @@ class GameManager:
                     if private:
                         return await self._private_action(game, user_id, command, args, target)
                     if command in {"建房", "交易", "报价", "接受", "拒绝"}:
-                        return "请私聊机器人发送 /大富翁 查看建房和交易操作。"
+                        return "请点击群内「私聊建房」或「私聊交易」。"
                 return await self._action_locked(game, user_id, command, args, target)
             finally:
                 changed = (game.phase == "finished" or
@@ -750,8 +756,6 @@ class GameManager:
         if command == "交易":
             if target not in game.active() or target == user_id:
                 return "请选择本局其他玩家。"
-            if target not in game.io.private_members:
-                return "对方尚未绑定私聊，请让对方先在群里发送 /大富翁 私聊。"
             try:
                 give, cash, take, requested = self._trade_terms(args)
             except ValueError as exc:
@@ -763,9 +767,13 @@ class GameManager:
             code = secrets.token_hex(4)
             description = self._private_trade_description(game, trade)
             try:
-                await game.io.private_message(target, f"{description}\n回复 /大富翁 接受 {code} 或 /大富翁 拒绝 {code}")
+                await game.io.private_message(target, description, [
+                    ("接受交易", f"/大富翁 接受 {code}", True),
+                    ("拒绝交易", f"/大富翁 拒绝 {code}", True),
+                ])
             except Exception as exc:
-                return f"无法私聊通知对方，请让对方私聊机器人刷新会话。{describe_error(exc)}"
+                return (f"无法私聊通知对方。{describe_error(exc)}\n"
+                        "请让对方在单聊发送 /大富翁，然后重新发送原交易报价。")
             game.private_trades[code] = trade, now + game.settings.choice_seconds
             return f"已私信发送提案，{game.settings.choice_seconds} 秒内可确认。"
         if command not in {"接受", "拒绝"} or len(args) != 1:
@@ -778,7 +786,8 @@ class GameManager:
             try:
                 await game.io.private_message(trade.from_id, f"{game.players[user_id].name} 已拒绝你的交易。")
             except Exception as exc:
-                return f"拒绝通知未送达，提案仍待确认。{describe_error(exc)}"
+                return (f"拒绝通知未送达，提案仍待确认。{describe_error(exc)}\n"
+                        "请让发起者在单聊发送 /大富翁，然后再次点击「拒绝交易」。")
             del game.private_trades[args[0]]
             return "已拒绝，并私信通知发起者。"
         del game.private_trades[args[0]]

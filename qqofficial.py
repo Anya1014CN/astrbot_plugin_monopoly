@@ -73,20 +73,32 @@ class QQOfficialIO:
         self.names: dict[str, str] = {}
         self.unresolved_names: set[str] = set()
         self.materials = MarkdownMaterials()
-        self.private_members: dict[str, tuple[str, str]] = {}
+        self.private_replies: dict[str, str] = {}
 
-    async def private_message(self, member: str, content: str) -> None:
-        from botpy.http import Route
-
-        user_openid, msg_id = self.private_members[member]
+    async def private_message(self, member: str, content: str,
+                              choices: list[tuple[str, str, bool]] | None = None) -> None:
         api = self.event.bot.api
         post = getattr(api, "post_c2c_message", None)
-        payload = {"content": content, "msg_type": 0, "msg_id": msg_id,
-                   "msg_seq": random.randint(1, 10000)}
+        payload: dict[str, Any] = {"content": content, "msg_type": 0}
+        if choices:
+            buttons = [{
+                "id": f"{BUTTON_PREFIX}private-{i}",
+                "render_data": {"label": label, "visited_label": label, "style": 1},
+                "action": {"type": 2, "permission": {"type": 2}, "data": command,
+                           "enter": enter, "unsupport_tips": "请使用支持按钮的 QQ 版本"},
+            } for i, (label, command, enter) in enumerate(choices)]
+            rows = [{"buttons": buttons[i:i + 2]} for i in range(0, len(buttons), 2)]
+            payload = {"msg_type": 2, "markdown": {"content": content},
+                       "keyboard": {"content": {"rows": rows}}}
+        msg_id = self.private_replies.get(member)
+        if msg_id:
+            payload.update(msg_id=msg_id, msg_seq=random.randint(1, 10000))
         if callable(post):
-            await post(openid=user_openid, **payload)
+            await post(openid=member, **payload)
         else:
-            route = Route("POST", "/v2/users/{openid}/messages", openid=user_openid)
+            from botpy.http import Route
+
+            route = Route("POST", "/v2/users/{openid}/messages", openid=member)
             await api._http.request(route, json=payload)
 
     def bind_event(self, event: Any) -> None:

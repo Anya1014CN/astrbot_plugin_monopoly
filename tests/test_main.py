@@ -328,10 +328,31 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                 actor = OfficialEvent("", game.current_id, types.SimpleNamespace(
                     action_id=build.id, data=build.action.data))
                 replies = [item async for item in plugin.monopoly_button(actor)]
-                self.assertEqual(len(replies), 1)
-                self.assertIn("私聊机器人", replies[0])
-                self.assertEqual(replies[0].chain[0].qq, game.current_id)
-                self.assertEqual(len(context.sent), sent_before)
+                self.assertEqual(replies, [])
+                self.assertEqual(len(context.sent), sent_before + 1)
+                self.assertIn("QQ 单聊发送失败", context.payloads[-1]["markdown"]["content"])
+                retry = next(button for row in context.sent[-1][1].chain if hasattr(row, "buttons")
+                             for button in row.buttons if button.label == "重试私聊")
+                deliveries = []
+
+                async def post(**payload):
+                    deliveries.append(payload)
+
+                for index in (1, 3):
+                    game.deeds[index].owner = game.current_id
+                actor = OfficialEvent("", game.current_id, types.SimpleNamespace(
+                    action_id=retry.id, data=retry.action.data))
+                actor.bot.api.post_c2c_message = post
+                self.assertEqual([r async for r in plugin.monopoly_button(actor)], [])
+                self.assertEqual(deliveries[0]["openid"], game.current_id)
+                button = deliveries[0]["keyboard"]["content"]["rows"][0]["buttons"][0]
+                self.assertIn("01", button["render_data"]["label"])
+                action = button["action"]
+                self.assertTrue(action["enter"])
+                private = OfficialEvent(action["data"], game.current_id)
+                private.get_group_id = lambda: ""
+                self.assertEqual([r async for r in plugin.monopoly(private)], [])
+                self.assertEqual(game.deeds[1].buildings, 1)
                 self.assertEqual(game.phase_token, token_before)
             finally:
                 await plugin.terminate()
@@ -492,22 +513,30 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                 async def post(**payload):
                     private_messages.append(payload)
 
-                for sender, identity in (("open-1", "private-1"), ("open-2", "private-2")):
-                    binding, = await run("绑定", identity, private=True)
-                    code = binding.split("私聊 ")[1].split("，")[0]
-                    await run("私聊 " + code, sender)
                 game.io.event.bot.api.post_c2c_message = post
                 before = len(context.payloads)
-                await run("交易 2 买 01 60", "private-1", private=True)
+                await run("", "open-1", private=True)
+                for label in ("交易", game.players["open-2"].name[:10], "买地", "01 地中海大道"):
+                    button = next(b for row in private_messages[-1]["keyboard"]["content"]["rows"]
+                                  for b in row["buttons"] if b["render_data"]["label"] == label)
+                    self.assertTrue(button["action"]["enter"])
+                    await run(button["action"]["data"].removeprefix("/大富翁 "), "open-1", private=True)
+                price = private_messages[-1]["keyboard"]["content"]["rows"][0]["buttons"][0]["action"]
+                self.assertFalse(price["enter"])
+                self.assertTrue(price["data"].endswith("交易 2 买 01 "))
+                await run(price["data"].removeprefix("/大富翁 ") + "60", "open-1", private=True)
                 code = next(iter(game.private_trades))
-                self.assertEqual(private_messages[-1]["openid"], "private-2")
+                self.assertEqual(private_messages[-1]["openid"], "open-2")
+                action = private_messages[-1]["keyboard"]["content"]["rows"][0]["buttons"][0]["action"]
+                self.assertTrue(action["enter"])
+                self.assertEqual(action["data"], "/大富翁 接受 " + code)
                 self.assertEqual(len(context.payloads), before)
-                await run("拒绝 " + code, "private-2", private=True)
-                self.assertEqual(private_messages[-1]["openid"], "private-1")
+                await run("拒绝 " + code, "open-2", private=True)
+                self.assertEqual(private_messages[-1]["openid"], "open-1")
                 self.assertEqual(len(context.payloads), before)
-                await run("交易 2 买 01 60", "private-1", private=True)
+                await run("交易 2 买 01 60", "open-1", private=True)
                 code = next(iter(game.private_trades))
-                await run("接受 " + code, "private-2", private=True)
+                await run("接受 " + code, "open-2", private=True)
                 self.assertEqual(game.deeds[1].owner, "open-1")
                 self.assertEqual(game.players["open-1"].cash, 1440)
                 self.assertEqual(len(context.payloads), before + 1)

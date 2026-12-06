@@ -68,18 +68,21 @@ def menu_choices(game: Game, menu: str) -> list[Choice]:
         return [Choice("卖房筹款", {"op": "nav", "step": "deeds", "cmd": "卖房"}),
                 Choice("抵押筹款", {"op": "nav", "step": "deeds", "cmd": "抵押"}),
                 Choice("私聊交易" if getattr(game.io, "private_actions", False) else "交易筹款",
-                       {"op": "nav", "step": "target"}, "primary"),
+                       {"op": "private_open", "mode": "交易"} if getattr(game.io, "private_actions", False)
+                       else {"op": "nav", "step": "target"}, "primary"),
                 _command("偿还欠款", "偿还", style="success"),
                 _command("自动清算", "清算", style="danger")]
     if menu == "manage":
         return [
             Choice("私聊建房" if getattr(game.io, "private_actions", False) else "建房",
-                   {"op": "nav", "step": "deeds", "cmd": "建房"}),
+                   {"op": "private_open", "mode": "建房"} if getattr(game.io, "private_actions", False)
+                   else {"op": "nav", "step": "deeds", "cmd": "建房"}),
             Choice("卖房", {"op": "nav", "step": "deeds", "cmd": "卖房"}),
             Choice("抵押", {"op": "nav", "step": "deeds", "cmd": "抵押"}),
             Choice("赎回", {"op": "nav", "step": "deeds", "cmd": "赎回"}),
             Choice("私聊交易" if getattr(game.io, "private_actions", False) else "交易",
-                   {"op": "nav", "step": "target"}, "primary"),
+                   {"op": "private_open", "mode": "交易"} if getattr(game.io, "private_actions", False)
+                   else {"op": "nav", "step": "target"}, "primary"),
             _command("继续掷骰" if game.extra_roll else "结束回合", "结束回合", style="success"),
             _query("地图", "地图"),
             _query("状态", "状态"),
@@ -128,15 +131,21 @@ def _page(choices: list[Choice], data: dict[str, Any], back: Choice) -> list[Cho
     return visible
 
 
-def wizard_choices(game: Game, user_id: str, data: dict[str, Any]) -> tuple[str, list[Choice]]:
+def wizard_choices(game: Game, user_id: str, data: dict[str, Any], *,
+                   private: bool = False) -> tuple[str, list[Choice]]:
     step = data.get("step")
     if step == "root":
+        if private:
+            return "请选择私聊操作。", [
+                Choice("建房", {"op": "nav", "step": "deeds", "cmd": "建房"}),
+                Choice("交易", {"op": "nav", "step": "target"}),
+            ]
         return "选择经营操作", menu_choices(game, "debt" if game.debt else "manage")
     if step == "deeds":
         command = data.get("cmd")
         if command not in {"建房", "卖房", "抵押", "赎回"}:
             raise ValueError("无效的经营操作")
-        if game.debt and command not in {"卖房", "抵押"}:
+        if game.debt and (not private or game.current_id == user_id) and command not in {"卖房", "抵押"}:
             raise ValueError("欠款自救中只能卖房、抵押或交易筹款。")
         owned = [(index, deed) for index, deed in game.deeds.items() if deed.owner == user_id]
         if command == "建房":
@@ -160,12 +169,13 @@ def wizard_choices(game: Game, user_id: str, data: dict[str, Any]) -> tuple[str,
         others = [p for p in game.active() if p != user_id]
         return ("请选择交易玩家。",
                 [Choice(game.players[p].name[:10], {"op": "nav", "step": "mode", "to": p})
-                 for p in others] + [Choice("返回经营", {"op": "nav", "step": "root"})])
+                 for p in others] + [Choice("返回菜单" if private else "返回经营",
+                                             {"op": "nav", "step": "root"})])
     target = data.get("to")
     if target not in game.active() or target == user_id:
         raise ValueError("交易对象已经离场，请重新选择")
     if step == "mode":
-        modes = ((("卖地", "sell"), ("换地", "swap")) if game.debt else
+        modes = ((("卖地", "sell"), ("换地", "swap")) if game.debt and not private else
                  (("买地", "buy"), ("卖地", "sell"), ("换地", "swap"),
                   ("索取", "request"), ("赠送", "gift")))
         return (f"请选择与 {game.players[target].name} 的交易方式。",
