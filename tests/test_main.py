@@ -353,6 +353,10 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
                 private.get_group_id = lambda: ""
                 self.assertEqual([r async for r in plugin.monopoly(private)], [])
                 self.assertEqual(game.deeds[1].buildings, 1)
+                receipt = deliveries[-1]["markdown"]["content"]
+                self.assertIn("花费 ¥50", receipt)
+                self.assertIn("当前余额 ¥1450", receipt)
+                self.assertNotIn("/大富翁", receipt)
                 self.assertEqual(game.phase_token, token_before)
             finally:
                 await plugin.terminate()

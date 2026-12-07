@@ -173,7 +173,7 @@ class QQOfficialIO:
                     "permission": {"type": 2},
                     "data": f"/大富翁 报价 {token} ",
                     "enter": False,
-                    "unsupport_tips": f"请发送 /大富翁 报价 {token} 金额",
+                    "unsupport_tips": "请升级 QQ 后使用报价按钮",
                 },
             }]})
         if auction_input and self.game and self.game.phase == "auction":
@@ -184,7 +184,7 @@ class QQOfficialIO:
                 "render_data": {"label": "输入出价", "visited_label": "输入出价", "style": 1},
                 "action": {"type": 2, "permission": {"type": 2},
                            "data": f"/大富翁 出价 {self.game.auction_id} ", "enter": False,
-                           "unsupport_tips": "请发送 /大富翁 出价 金额"},
+                           "unsupport_tips": "请升级 QQ 后使用出价按钮"},
             }]})
         if keyboard and len(keyboard["content"]["rows"]) > 5:
             raise ValueError("按钮超过 QQ 的五行限制")

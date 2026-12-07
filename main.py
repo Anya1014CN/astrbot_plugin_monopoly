@@ -83,7 +83,15 @@ class MonopolyPlugin(star.Star):
             (str(event.get_group_id()), str(event.get_sender_id()))))
 
     @staticmethod
-    def _help() -> str:
+    def _help(official: bool = False) -> str:
+        if official:
+            return (
+                "房主可在至少 2 人报名后点「开始」，满员自动开局。\n"
+                "机器人自动掷双骰。同点结算后续掷，连续三次同点入狱。踩到他人的未抵押地产会自动付租。\n"
+                "空地可购买或竞拍。点击「输入出价」后只需补金额。\n"
+                "建房和交易在私聊完成。点选地块，报价或补差时只需补金额。\n"
+                "现金不足时可卖房、抵押或交易筹款。群内可随时点「状态」「地图」「银行」。"
+            )
         return (
             "开局：/大富翁 创建；QQ 官方群友点击报名消息中的「加入游戏」一键报名，OneBot 群友发送 /大富翁 加入。至少 2 人后房主可 /大富翁 开始，满员也会自动开始。\n"
             "行动：机器人自动掷双骰。同点结算后自动续掷，连续三次同点直接入狱。落在银行空地可 /大富翁 购买 或 /大富翁 放弃。"
@@ -103,8 +111,7 @@ class MonopolyPlugin(star.Star):
         return (
             "**大富翁**\n\n"
             "创建房间后，群友点击「加入游戏」一键报名。\n\n"
-            "至少 2 人时房主可开局，满员自动开局。\n\n"
-            "规则与文字指令：/大富翁 帮助"
+            "至少 2 人时房主可开局，满员自动开局。"
         )
 
     def _reply(self, event: AstrMessageEvent, message: str):
@@ -166,9 +173,11 @@ class MonopolyPlugin(star.Star):
                 return await self._private_dispatch(event, [])
             if official and event.get_group_id() and str(event.get_group_id()) in self.manager.games:
                 return await self.manager.status(str(event.get_group_id()), str(event.get_sender_id()))
-            return self._help()
+            return self._help(official=official)
         command, *args = parts
         if command == "帮助":
+            if official:
+                return self._help(official=True)
             return trade_help() if args and args[0] == "交易" else self._help()
         if not event.get_group_id():
             if official:
@@ -261,7 +270,7 @@ class MonopolyPlugin(star.Star):
             return await self._send_private_choices(game, member, {"op": "nav", "step": step, "cmd": mode})
         except Exception as exc:
             notice = (f"QQ 单聊发送失败。{describe_error(exc)}。"
-                      "请确认能打开与机器人的单聊，在单聊发送 /大富翁，再回群点「重试私聊」。")
+                      "请打开机器人单聊并发一条消息，再回群点「重试私聊」。")
             if not event.get_group_id():
                 return notice
             try:
@@ -273,14 +282,16 @@ class MonopolyPlugin(star.Star):
                 return notice + " 也可再次点击原按钮。"
 
     async def _send_private_choices(self, game, member: str, data: dict) -> str:
+        receipt = ""
         if data["op"] == "command":
             command, args = data["cmd"], data.get("args", [])
             # Use the same submission path for button-only trades and priced offers.
             if command != "交易":
                 result = await self.manager.action(game.group_id, member, command, args, private=True,
                                                    expected_game=game.game_id)
-                if result != "建造完成。":
+                if not result.startswith("建造完成。"):
                     return result
+                receipt = result
                 data = {"op": "nav", "step": "deeds", "cmd": "建房"}
             else:
                 result = await self.manager.action(game.group_id, member, command, args, data["to"],
@@ -311,7 +322,12 @@ class MonopolyPlugin(star.Star):
                 buttons.append((choice.label, command, False))
             else:
                 buttons.append((choice.label, self._private_choice_command(game, member, action), True))
-        await game.io.private_message(member, title, buttons)
+        try:
+            await game.io.private_message(member, f"{receipt}\n\n{title}" if receipt else title, buttons)
+        except Exception:
+            if receipt:
+                return receipt
+            raise
         return ""
 
     def _private_choice_command(self, game, member: str, data: dict) -> str:

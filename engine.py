@@ -332,7 +332,7 @@ class GameManager:
                 if getattr(game.io, "combine_state_markdown", False):
                     LOG.exception("QQ combined Markdown state update failed")
                     game.queued_messages = None
-                    status = ("本群对局已保留，请发送 /大富翁 地图 重试查看。"
+                    status = ("本群对局已保留，请点「地图」重试。"
                               if self.games.get(game.group_id) is game else
                               "本局已结束，最终图片未能发送，请查看此前的游戏记录。")
                     await self._send_now(game, addressed_message(
@@ -355,7 +355,8 @@ class GameManager:
 
     @staticmethod
     def _lobby_message(game: Game, heading: str) -> list[dict[str, Any]]:
-        join_hint = ("点击下方「加入游戏」按钮" if getattr(game.io, "interactive_buttons", False)
+        interactive = getattr(game.io, "interactive_buttons", False)
+        join_hint = ("点击下方「加入游戏」按钮" if interactive
                      else "发送 /大富翁 加入")
         parts: list[str | Player] = [heading,
             f"\n报名人数：{len(game.players)}/{game.settings.player_count}。",
@@ -365,7 +366,8 @@ class GameManager:
         if len(game.players) == game.settings.player_count:
             parts.append("\n人数已满，正在抽签开局。")
         elif len(game.players) >= 2:
-            parts.append(f"\n其他玩家{join_hint}；满员自动开局，房主也可发送 /大富翁 开始。")
+            start_hint = "点击「开始」" if interactive else "发送 /大富翁 开始"
+            parts.append(f"\n其他玩家{join_hint}。满员自动开局，房主也可{start_hint}。")
         else:
             parts.append(f"\n{join_hint}；至少 2 人后房主可手动开始。")
         return player_message(*parts)
@@ -375,7 +377,7 @@ class GameManager:
         if user_id not in getattr(game.io, "unresolved_names", set()):
             return []
         return player_message("\n", game.players[user_id],
-                              " QQ 未提供昵称，请发送 /大富翁 昵称 你的名字。")
+                              " QQ 未提供昵称，已使用默认显示名。")
 
     async def _image(self, game: Game, data: bytes) -> bool:
         try:
@@ -550,7 +552,7 @@ class GameManager:
     async def rename(self, group_id: str, user_id: str, name: str) -> str:
         name = name.strip()
         if not name or len(name) > 12 or any(char in name for char in "\r\n<>[]"):
-            return "请发送 /大富翁 昵称 你的名字，名字限 1–12 字且不能包含换行或特殊标记。"
+            return "昵称限 1–12 字，不能包含换行或特殊标记。"
         async with self.lock:
             game = self.games.get(group_id)
             if not game or user_id not in game.players:
@@ -599,7 +601,7 @@ class GameManager:
             if expected_game is not None and (game is None or game.game_id != expected_game):
                 return "这枚按钮属于已结束的对局。"
             if not game:
-                return "本群没有等待开局的大富翁房间，请先发送 /大富翁 创建。"
+                return "本群没有等待开局的大富翁房间，请先创建房间。"
             if game.phase != "lobby":
                 return "本群大富翁已经开局。"
             if user_id != game.host_id:
@@ -639,7 +641,7 @@ class GameManager:
                 if await self._say(game, message, menu="lobby", target=requester_id):
                     return ""
                 return (f"报名中：{len(game.players)}/{game.settings.player_count} 人；"
-                        "至少 2 人后房主可发送 /大富翁 开始。")
+                        "至少 2 人后房主可开局。")
             parts: list[str | Player] = [
                 f"第 {game.round_no} 轮，阶段：{PHASE_NAMES.get(game.phase, '进行中')}。当前玩家：",
                 game.players[game.current_id], "。\n玩家状态："]
@@ -694,7 +696,7 @@ class GameManager:
                 return "本群没有进行中的大富翁游戏。"
             if game.phase == "lobby":
                 return "游戏尚未开始，开局后才能查看地图。"
-            return "" if await self._state_image(game, requester_id) else "地图图片发送失败，请查看 /大富翁 状态。"
+            return "" if await self._state_image(game, requester_id) else "地图图片发送失败，可查看状态。"
 
     async def _start(self, game: Game) -> None:
         combine = getattr(game.io, "combine_queued_messages", False)
@@ -712,7 +714,7 @@ class GameManager:
         for user_id in game.order:
             if user_id in getattr(game.io, "unresolved_names", set()):
                 parts.extend(("\n", game.players[user_id],
-                              " QQ 未提供昵称，请发送 /大富翁 昵称 你的名字。"))
+                              " QQ 未提供昵称，已使用默认显示名。"))
         await self._say(game, player_message(*parts))
         await self._prompt_roll(game)
         if combine:
@@ -722,8 +724,9 @@ class GameManager:
         player = game.players[game.current_id]
         delay = game.settings.jail_roll_delay_seconds if player.jailed else game.settings.roll_delay_seconds
         self._phase(game, "roll", delay)
-        suffix = (f"轮到你，{delay} 秒后自动掷骰。"
-                  + ("监狱中可先发送 /大富翁 保释；持有免出狱卡时也可发送 /大富翁 出狱卡。" if player.jailed else ""))
+        suffix = f"轮到你，{delay} 秒后自动掷骰。"
+        if player.jailed and not getattr(game.io, "interactive_buttons", False):
+            suffix += "监狱中可先发送 /大富翁 保释；持有免出狱卡时也可发送 /大富翁 出狱卡。"
         await self._say(game, at_message(player.user_id, suffix), menu="roll")
 
     async def action(self, group_id: str, user_id: str, command: str, args: list[str],
@@ -732,7 +735,7 @@ class GameManager:
         async with self.lock:
             game = self.games.get(group_id)
             if not game:
-                return "本群没有进行中的大富翁游戏，请先发送 /大富翁 创建。"
+                return "本群没有进行中的大富翁游戏，请先创建房间。"
             if expected_game is not None and game.game_id != expected_game:
                 return "这条操作属于已结束的对局。"
             if expected_phase is not None and game.phase_token != expected_phase:
@@ -741,7 +744,7 @@ class GameManager:
                 return ""
             if game.phase == "lobby":
                 return (f"本群仍在报名（{len(game.players)}/{game.settings.player_count}），"
-                        "满员后自动开局；至少 2 人时房主可发送 /大富翁 开始，届时再掷骰。")
+                        "满员后自动开局，至少 2 人时房主可开局。")
             before = self._material_state(game)
             game.queued_messages = []
             try:
@@ -768,7 +771,7 @@ class GameManager:
             if game.debt is not None and game.current_id == user_id:
                 return "请先偿还当前欠款。"
             if len(args) != 1 or not args[0].isdecimal():
-                return "请发送 /大富翁 建房 地块编号。"
+                return "请选择要建房的地块。"
             index = int(args[0])
             restriction = building_restriction(game, user_id, index)
             if restriction:
@@ -780,7 +783,8 @@ class GameManager:
             asset = "酒店" if game.deeds[index].buildings == 5 else "房屋"
             await self._say(game, player_message(game.players[user_id],
                             f" 在{tile_label(tile)}建造{asset}，支付 ¥{tile.house_cost}。"))
-            return "建造完成。"
+            return (f"建造完成。在{tile_label(tile)}建造{asset}，花费 ¥{tile.house_cost}。"
+                    f"当前余额 ¥{game.players[user_id].cash}。")
         now = self.clock()
         game.private_trades = {code: entry for code, entry in game.private_trades.items()
                                if entry[1] > now}
@@ -806,11 +810,11 @@ class GameManager:
                 ])
             except Exception as exc:
                 return (f"无法私聊通知对方。{describe_error(exc)}\n"
-                        "请让对方在单聊发送 /大富翁，然后重新发送原交易报价。")
+                        "请让对方打开机器人单聊并发一条消息，再点「重试发送」。")
             game.private_trades[code] = trade, self.clock() + game.settings.choice_seconds
             return f"已私信发送提案，{game.settings.choice_seconds} 秒内可确认。"
         if command not in {"接受", "拒绝"} or len(args) != 1:
-            return "请发送 /大富翁 建房 编号、交易 玩家编号 条款，或接受／拒绝 提案编号。"
+            return "请使用私聊菜单中的按钮。"
         entry = game.private_trades.get(args[0])
         if entry is None or entry[0].to_id != user_id:
             return "提案已过期或不属于你。"
@@ -820,7 +824,7 @@ class GameManager:
                 await game.io.private_message(trade.from_id, f"{game.players[user_id].name} 已拒绝你的交易。")
             except Exception as exc:
                 return (f"拒绝通知未送达，提案仍待确认。{describe_error(exc)}\n"
-                        "请让发起者在单聊发送 /大富翁，然后再次点击「拒绝交易」。")
+                        "请让发起者在单聊发一条消息，再点「拒绝交易」。")
             del game.private_trades[args[0]]
             return "已拒绝，并私信通知发起者。"
         del game.private_trades[args[0]]
@@ -1186,6 +1190,8 @@ class GameManager:
         player = game.players[game.current_id]
         price = game.price(index)
         if player.cash < price:
+            if getattr(game.io, "interactive_buttons", False):
+                return "现金不足，可点「放弃竞拍」。"
             return "现金不足；可发送 /大富翁 放弃进入竞拍。"
         player.cash -= price
         deed = game.deeds[index]
@@ -1246,14 +1252,14 @@ class GameManager:
         elif len(args) == 1:
             amount_text = args[0]
         else:
-            return "请填写整数金额，例如：/大富翁 出价 100。"
+            return "请填写整数金额。"
         if user_id in game.withdrawn:
             return "你已退出本次竞拍。"
         high, leader = self._auction_highest(game)
         if user_id == leader:
             return "你当前领先，无需重复出价。"
         if not amount_text.isdecimal():
-            return "出价须为整数，例如：/大富翁 出价 100。"
+            return "出价须为整数。"
         amount = int(amount_text)
         minimum = high + 1 if leader else 10
         if amount < minimum or amount > game.players[user_id].cash:
@@ -1592,11 +1598,13 @@ class GameManager:
         seconds = max(0, math.ceil(debt.deadline - self.clock()))
         self._phase(game, "debt", seconds)
         player = game.players[game.current_id]
+        text_hint = ("" if getattr(game.io, "interactive_buttons", False) else
+                     "\n文字指令：/大富翁 卖房 01、/大富翁 抵押 01、/大富翁 交易、/大富翁 偿还、/大富翁 清算。")
         await self._say(game, player_message(player,
             f" 欠款 ¥{debt.amount}，现金 ¥{player.cash}，还差 ¥{max(0, debt.amount-player.cash)}。"
             f"剩余 {seconds} 秒可卖房、抵押或交易筹款；筹足后自动偿还。"
             "倒计时不会因操作延长，超时或选择清算后自动变卖／抵押，仍不足则破产。"
-            "文字指令：/大富翁 卖房 01、/大富翁 抵押 01、/大富翁 交易、/大富翁 偿还、/大富翁 清算。"), menu="debt")
+            + text_hint), menu="debt")
 
     async def _settle_debt(self, game: Game, *, liquidate: bool = False) -> None:
         debt = game.debt
